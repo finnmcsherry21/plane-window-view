@@ -1,0 +1,431 @@
+/** Flight setup, heading, own-ship matching, and which labels fit the window. */
+
+import {
+  DEFAULT_ALT_M,
+  alongTrackM,
+  bearingDeg,
+  formatFt,
+  formatNm,
+  haversineM,
+  horizonM,
+  norm180,
+  normDeg,
+  reckon,
+  routeProgress,
+} from "./geo.js";
+
+export const FLIGHT_KEY = "plane-window-flight";
+export const LAYER_KEY = "plane-window-layers";
+
+export const DEFAULT_LAYERS = {
+  cities: true,
+  peaks: true,
+  water: true,
+  aircraft: true,
+  sats: true,
+  launches: true,
+};
+
+/** IATA airline prefix to the ICAO callsign prefix used by ADS-B. */
+export const AIRLINES = {
+  UA: "UAL", AA: "AAL", DL: "DAL", WN: "SWA", AS: "ASA", B6: "JBU", NK: "NKS",
+  F9: "FFT", HA: "HAL", G4: "AAY", SY: "SCX", AC: "ACA", WS: "WJA", PD: "POE",
+  AM: "AMX", BA: "BAW", VS: "VIR", LH: "DLH", LX: "SWR", OS: "AUA", AF: "AFR",
+  KL: "KLM", IB: "IBE", AY: "FIN", SK: "SAS", DY: "NOZ", FR: "RYR", U2: "EZY",
+  EI: "EIN", TP: "TAP", AZ: "ITY", EK: "UAE", QR: "QTR", EY: "ETD", TK: "THY",
+  SQ: "SIA", CX: "CPA", NH: "ANA", JL: "JAL", KE: "KAL", OZ: "AAR", CI: "CAL",
+  BR: "EVA", CA: "CCA", MU: "CES", CZ: "CSN", HU: "CHH", QF: "QFA", NZ: "ANZ",
+  LA: "LAN", AV: "AVA", CM: "CMP", AMX: "AMX", AI: "AIC", "6E": "IGO", SV: "SVA",
+  ET: "ETH", MS: "MSR", AT: "RAM", LY: "ELY", LO: "LOT", OS2: "AUA", FI: "ICE",
+  UX: "AEA", VY: "VLG", W6: "WZZ", HV: "TRA", PC: "PGT", SU: "AFL", S7: "SBI",
+  MH: "MAS", GA: "GIA", TG: "THA", VN: "HVN", PR: "PAL", BI: "RBA", FJ: "FJI",
+  TN: "THT", QX: "QXE", OO: "SKW", YX: "RPA", MQ: "ENY", "9E": "EDV", OH: "JIA",
+  YV: "ASH", ZW: "AWI", G7: "GJS", CP: "CPZ", ASQ: "ASQ", WN2: "SWA",
+};
+
+export function asAirport(row) {
+  return {
+    iata: row[0] || "",
+    icao: row[1] || "",
+    name: row[2] || "",
+    city: row[3] || "",
+    country: row[4] || "",
+    lat: row[5],
+    lon: row[6],
+  };
+}
+
+export function airportCode(ap) {
+  return ap?.iata || ap?.icao || "";
+}
+
+export function airportLabel(ap) {
+  if (!ap) return "";
+  const code = airportCode(ap);
+  return code ? `${code} · ${ap.name}` : ap.name;
+}
+
+export function validAirport(ap) {
+  return !!(ap && Number.isFinite(ap.lat) && Number.isFinite(ap.lon) && (ap.icao || ap.iata || ap.name));
+}
+
+export function findAirport(list, code) {
+  const s = String(code || "").trim().toUpperCase();
+  if (!s) return null;
+  return list.find((a) => a.iata === s || a.icao === s) || null;
+}
+
+export function searchAirports(list, query, limit = 6) {
+  const s = String(query || "").trim().toUpperCase();
+  if (s.length < 2) return [];
+  const scored = [];
+  for (const a of list) {
+    let score = 0;
+    const name = a.name.toUpperCase();
+    const city = a.city.toUpperCase();
+    if (a.iata && a.iata === s) score = 100;
+    else if (a.icao === s) score = 96;
+    else if (a.iata && a.iata.startsWith(s)) score = 82;
+    else if (a.icao.startsWith(s)) score = 74;
+    else if (name.startsWith(s)) score = 64;
+    else if (city.startsWith(s)) score = 58;
+    else if (name.includes(s)) score = 46;
+    else if (city.includes(s)) score = 40;
+    else continue;
+    scored.push({ a, score });
+  }
+  scored.sort((x, y) => y.score - x.score || (y.a.iata ? 1 : 0) - (x.a.iata ? 1 : 0) || x.a.name.length - y.a.name.length);
+  return scored.slice(0, limit).map((x) => x.a);
+}
+
+export function callsignCandidates(input) {
+  const raw = String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!raw) return [];
+  const out = [];
+  const push = (s) => {
+    if (s && !out.includes(s)) out.push(s);
+  };
+  push(raw);
+  const iata = raw.match(/^([A-Z0-9]{2})(\d{1,5})$/);
+  if (iata && AIRLINES[iata[1]]) {
+    push(AIRLINES[iata[1]] + iata[2]);
+    push(AIRLINES[iata[1]] + String(Number(iata[2])));
+  }
+  const icao = raw.match(/^([A-Z]{3})0+(\d{1,5})$/);
+  if (icao) push(icao[1] + icao[2]);
+  return out;
+}
+
+export function parseAdsbdb(data) {
+  const fr = data?.response?.flightroute;
+  if (!fr?.origin || !fr?.destination) return null;
+  const toAp = (o) => ({
+    iata: o.iata_code || "",
+    icao: o.icao_code || "",
+    name: (o.name || "").replace(" International Airport", " Intl").replace(" Airport", ""),
+    city: o.municipality || "",
+    country: o.country_iso_name || "",
+    lat: o.latitude,
+    lon: o.longitude,
+  });
+  const origin = toAp(fr.origin);
+  const destination = toAp(fr.destination);
+  if (!validAirport(origin) || !validAirport(destination)) return null;
+  return {
+    callsign: fr.callsign_icao || fr.callsign || "",
+    iataCallsign: fr.callsign_iata || "",
+    airline: fr.airline?.name || "",
+    origin,
+    destination,
+  };
+}
+
+export function parseAircraft(payload) {
+  const list = payload?.ac || payload?.aircraft || [];
+  const out = [];
+  for (const a of list) {
+    if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    const baro = a.alt_baro;
+    const geom = a.alt_geom;
+    const onGround = baro === "ground" || geom === "ground";
+    const altFt = typeof geom === "number" ? geom : (typeof baro === "number" ? baro : null);
+    out.push({
+      hex: (a.hex || "").toLowerCase(),
+      callsign: String(a.flight || a.r || a.hex || "").trim() || "—",
+      type: a.t || "",
+      lat: a.lat,
+      lon: a.lon,
+      altFt,
+      altM: altFt == null ? null : altFt * 0.3048,
+      track: typeof a.track === "number" ? a.track : null,
+      speedMps: typeof a.gs === "number" ? a.gs * 0.514444 : null,
+      onGround,
+    });
+  }
+  return out;
+}
+
+/**
+ * Match the phone to a nearby airborne aircraft.
+ * Horizontal limit tightens around GPS accuracy. Vertical limit is about 1,600 ft,
+ * wide enough for a phone barometer error and tight enough to skip the flight level above.
+ */
+export function matchOwnShip(gps, aircraft) {
+  if (!gps || !Number.isFinite(gps.lat)) return null;
+  const acc = Math.max(30, gps.accuracyM || 0);
+  const horizLimit = Math.min(6000, Math.max(2200, acc * 3));
+  const hits = [];
+  for (const ac of aircraft) {
+    if (ac.onGround || ac.altM == null) continue;
+    const d = haversineM(gps, ac);
+    if (d > horizLimit) continue;
+    if (gps.altM == null) continue;
+    const vert = Math.abs(gps.altM - ac.altM);
+    if (vert > 500) continue;
+    hits.push({ aircraft: ac, distanceM: d, vertM: vert, score: d + vert * 0.4 });
+  }
+  hits.sort((a, b) => a.score - b.score);
+  if (!hits.length) return null;
+  const best = hits[0];
+  const ambiguous = hits.length > 1 && hits[1].distanceM < best.distanceM * 1.5;
+  return { ...best, ambiguous, others: hits.length };
+}
+
+export function resolveHeading({ override, adsb, gpsCourse, gpsSpeed, compass, routeBearing }) {
+  if (override != null && Number.isFinite(override)) return { deg: normDeg(override), source: "MANUAL" };
+  if (adsb && adsb.fresh && Number.isFinite(adsb.track)) return { deg: normDeg(adsb.track), source: "ADSB" };
+  if (Number.isFinite(gpsCourse) && (gpsSpeed || 0) > 12) return { deg: normDeg(gpsCourse), source: "GPS" };
+  if (Number.isFinite(compass)) return { deg: normDeg(compass), source: "COMPASS" };
+  if (Number.isFinite(routeBearing)) return { deg: normDeg(routeBearing), source: "ROUTE" };
+  return { deg: 0, source: "NONE" };
+}
+
+function usableFix(fix, now, maxAge, maxAcc) {
+  if (!fix || !Number.isFinite(fix.lat) || !Number.isFinite(fix.lon)) return false;
+  if (now - fix.time > maxAge) return false;
+  if (fix.accuracyM != null && fix.accuracyM > maxAcc) return false;
+  return true;
+}
+
+/**
+ * Prefer a fresh GPS fix. If it goes stale, use a confirmed ADS-B own-ship,
+ * then dead-reckon along the great circle at the last ground speed.
+ */
+export function resolvePosition({ now, gps, adsb, routeDest }) {
+  if (usableFix(gps, now, 12000, 8000)) {
+    return {
+      lat: gps.lat,
+      lon: gps.lon,
+      altM: gps.altM ?? adsb?.altM ?? DEFAULT_ALT_M,
+      altEstimated: gps.altM == null,
+      speedMps: gps.speedMps ?? adsb?.speedMps ?? null,
+      source: "GPS",
+      estimated: false,
+      time: gps.time,
+    };
+  }
+  if (adsb?.confirmed && usableFix(adsb, now, 50000, 20000)) {
+    return {
+      lat: adsb.lat,
+      lon: adsb.lon,
+      altM: adsb.altM ?? gps?.altM ?? DEFAULT_ALT_M,
+      altEstimated: adsb.altM == null && gps?.altM == null,
+      speedMps: adsb.speedMps ?? gps?.speedMps ?? null,
+      source: "ADSB",
+      estimated: false,
+      time: adsb.time,
+    };
+  }
+  const last = gps || (adsb?.confirmed ? adsb : null);
+  if (last && Number.isFinite(last.lat)) {
+    const speed = last.speedMps || 0;
+    if (routeDest && speed > 20) {
+      const dt = Math.min(20 * 60, Math.max(0, (now - last.time) / 1000));
+      const moved = reckon(last, routeDest, speed, dt);
+      return {
+        lat: moved.lat,
+        lon: moved.lon,
+        altM: last.altM ?? DEFAULT_ALT_M,
+        altEstimated: last.altM == null,
+        speedMps: speed,
+        source: "EST",
+        estimated: true,
+        time: now,
+      };
+    }
+    return {
+      lat: last.lat,
+      lon: last.lon,
+      altM: last.altM ?? DEFAULT_ALT_M,
+      altEstimated: last.altM == null,
+      speedMps: speed || null,
+      source: gps ? "GPS" : "ADSB",
+      estimated: true,
+      time: last.time,
+    };
+  }
+  return null;
+}
+
+export function loadFlight(storage) {
+  try {
+    const data = JSON.parse(storage.getItem(FLIGHT_KEY) || "null");
+    if (!data || data.v !== 1) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function saveFlight(storage, data) {
+  storage.setItem(FLIGHT_KEY, JSON.stringify({ v: 1, ...data }));
+}
+
+export function loadLayers(storage) {
+  try {
+    const data = JSON.parse(storage.getItem(LAYER_KEY) || "null");
+    if (!data) return { ...DEFAULT_LAYERS };
+    return { ...DEFAULT_LAYERS, ...data };
+  } catch {
+    return { ...DEFAULT_LAYERS };
+  }
+}
+
+export function saveLayers(storage, layers) {
+  storage.setItem(LAYER_KEY, JSON.stringify(layers));
+}
+
+function pushLabel(out, pos, lookBearing, view, cone, partial) {
+  const distM = haversineM(pos, partial);
+  const horizon = partial.horizonM;
+  if (partial.kind !== "sat" && distM > horizon) return;
+  const bearing = partial.az != null ? partial.az : bearingDeg(pos, partial);
+  const rel = Math.abs(norm180(bearing - lookBearing));
+  if (view !== "map" && rel > cone) return;
+  out.push({ ...partial, distM, rel, bearing });
+}
+
+function take(list, kind, n, score) {
+  const mine = list.filter((l) => l.kind === kind).sort((a, b) => score(a) - score(b));
+  const keep = new Set(mine.slice(0, n).map((l) => l.id));
+  return list.filter((l) => l.kind !== kind || keep.has(l.id));
+}
+
+export function buildLabels({
+  pos,
+  lookBearing,
+  view,
+  layers,
+  cities = [],
+  peaks = [],
+  lakes = [],
+  rivers = [],
+  aircraft = [],
+  sats = [],
+  launches = [],
+  airports = [],
+}) {
+  if (!pos) return [];
+  const horizon = horizonM(pos.altM);
+  const cone = view === "map" ? 180 : view === "cockpit" ? 58 : 64;
+  const out = [];
+  const add = (partial) => pushLabel(out, pos, lookBearing, view, cone, { horizonM: horizon, ...partial });
+
+  if (layers.cities) {
+    for (const c of cities) add({ id: `city:${c.name}`, kind: "city", name: c.name, lat: c.lat, lon: c.lon, pop: c.pop || 100, place: "ground" });
+  }
+  if (layers.peaks) {
+    for (const p of peaks) add({ id: `peak:${p.name}`, kind: "peak", name: p.name, lat: p.lat, lon: p.lon, ft: p.ft, place: "ground" });
+  }
+  if (layers.water) {
+    for (const l of lakes) add({ id: `lake:${l.name}`, kind: "lake", name: l.name, lat: l.lat, lon: l.lon, place: "ground" });
+    for (const r of rivers) {
+      if (!r.label) continue;
+      add({ id: `river:${r.name}`, kind: "river", name: r.name, lat: r.label.lat, lon: r.label.lon, place: "ground" });
+    }
+  }
+  if (layers.aircraft) {
+    for (const ac of aircraft) {
+      add({
+        id: `ac:${ac.hex || ac.callsign}`,
+        kind: "aircraft",
+        name: ac.callsign,
+        lat: ac.lat,
+        lon: ac.lon,
+        altM: ac.altM,
+        altFt: ac.altFt,
+        track: ac.track,
+        place: view === "map" ? "ground" : "air",
+      });
+    }
+  }
+  if (layers.sats) {
+    for (const s of sats) {
+      add({
+        id: `sat:${s.norad || s.name}`,
+        kind: "sat",
+        name: s.name,
+        lat: s.lat,
+        lon: s.lon,
+        altM: s.altM,
+        el: s.el,
+        az: s.az,
+        highlight: s.kind || "",
+        place: view === "map" ? "ground" : "air",
+      });
+    }
+  }
+  if (layers.launches) {
+    for (const s of launches) add({ id: `pad:${s.name}`, kind: "launch", name: s.name, lat: s.lat, lon: s.lon, soon: !!s.soon, place: "ground" });
+  }
+  for (const ap of airports) {
+    add({ id: `ap:${airportCode(ap)}`, kind: "route", name: airportCode(ap) || ap.name, lat: ap.lat, lon: ap.lon, place: "ground", detail: ap.city || ap.name });
+  }
+
+  let labels = out;
+  labels = take(labels, "city", view === "map" ? 10 : 6, (l) => l.distM / Math.sqrt(l.pop || 80) + l.rel * 800);
+  labels = take(labels, "peak", view === "map" ? 8 : 6, (l) => l.distM / (l.ft > 12000 ? 1.8 : 1) + l.rel * 400);
+  labels = take(labels, "lake", 4, (l) => l.distM + l.rel * 300);
+  labels = take(labels, "river", 3, (l) => l.distM + l.rel * 300);
+  labels = take(labels, "aircraft", 10, (l) => l.distM);
+  labels = take(labels, "sat", 12, (l) => (l.highlight === "iss" ? -1000 : 0) - (l.el || 0));
+  labels = take(labels, "launch", 4, (l) => (l.soon ? -1e7 : 0) + l.distM);
+  return labels.map((l) => ({
+    ...l,
+    primary: l.name,
+    secondary: secondary(l),
+  }));
+}
+
+function secondary(l) {
+  if (l.kind === "peak") return `${formatFt(l.ft)} · ${formatNm(l.distM)}`;
+  if (l.kind === "aircraft") return `${formatFt(l.altFt)} · ${formatNm(l.distM)}`;
+  if (l.kind === "sat") {
+    const el = l.el != null ? `${Math.round(l.el)}° up` : "";
+    return el;
+  }
+  if (l.kind === "launch") return l.soon ? "Next launch" : formatNm(l.distM);
+  if (l.kind === "route") return l.detail || formatNm(l.distM);
+  return formatNm(l.distM);
+}
+
+export function closestVertex(pos, coords) {
+  let best = null;
+  let bestD = Infinity;
+  for (const pair of coords) {
+    const point = { lon: pair[0], lat: pair[1] };
+    const d = haversineM(pos, point);
+    if (d < bestD) {
+      bestD = d;
+      best = point;
+    }
+  }
+  return best;
+}
+
+export function routeBearing(pos, destination) {
+  if (!pos || !destination) return null;
+  return bearingDeg(pos, destination);
+}
+
+export { routeProgress, alongTrackM };

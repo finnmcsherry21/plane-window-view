@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090c">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="A synthetic 3D view out your plane window, drawn from your phone's GPS.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Plane Window</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <section id="setup">
+      <div class="setup-inner">
+        <p class="kicker">In flight</p>
+        <h1>Plane Window</h1>
+        <p class="lede">A synthetic view out the glass, from the phone in your hand. Set the flight if you know it. GPS fills in the rest.</p>
+        <form id="flight-form" autocomplete="off">
+          <label class="field" for="flight-input">Flight number <span>optional</span></label>
+          <div class="row">
+            <input id="flight-input" name="flight" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="UA 234" enterkeyhint="search">
+            <button id="lookup-btn" type="button">Look up</button>
+          </div>
+          <p id="lookup-note" class="note" role="status"></p>
+
+          <div class="field-wrap">
+            <label class="field" for="origin-input">From</label>
+            <input id="origin-input" name="origin" autocapitalize="characters" spellcheck="false" placeholder="City, SEA, or KSEA" aria-autocomplete="list" aria-controls="origin-list">
+            <div id="origin-list" class="suggest" role="listbox" hidden></div>
+          </div>
+          <div class="field-wrap">
+            <label class="field" for="dest-input">To</label>
+            <input id="dest-input" name="destination" autocapitalize="characters" spellcheck="false" placeholder="City, SFO, or KSFO" aria-autocomplete="list" aria-controls="dest-list">
+            <div id="dest-list" class="suggest" role="listbox" hidden></div>
+          </div>
+
+          <button id="open-btn" type="submit">Show the view</button>
+          <button id="find-btn" type="button" class="ghost">Find my plane</button>
+          <p id="find-note" class="note" role="status">Matches your GPS position and altitude to a nearby ADS-B aircraft, then asks you to confirm.</p>
+          <button id="skip-btn" type="button" class="texty">Continue with GPS only</button>
+        </form>
+      </div>
+    </section>
+
+    <div id="stage" hidden>
+      <div id="sky"></div>
+      <div id="map"></div>
+      <div id="labels"></div>
+      <div id="bezel" aria-hidden="true"></div>
+      <div id="shield" aria-hidden="true"></div>
+      <div id="waiting"><p id="waiting-text">Waiting for GPS…</p></div>
+      <header id="top">
+        <p id="hud-alt"></p>
+        <button id="hud-hdg" type="button"></button>
+        <button id="hud-route" type="button"></button>
+        <p id="hud-extra"></p>
+      </header>
+      <footer id="bottom">
+        <div id="views" role="group" aria-label="Window">
+          <button type="button" data-view="left" aria-pressed="false">Left</button>
+          <button type="button" data-view="cockpit" aria-pressed="true">Forward</button>
+          <button type="button" data-view="right" aria-pressed="false">Right</button>
+          <button type="button" data-view="map" aria-pressed="false">Map</button>
+        </div>
+        <button id="recenter" type="button" hidden>Recenter</button>
+        <button id="more-btn" type="button" aria-label="Heading and layers">More</button>
+      </footer>
+    </div>
+
+    <div id="banner" hidden role="dialog" aria-labelledby="banner-title">
+      <p id="banner-kicker" class="kicker"></p>
+      <p id="banner-title"></p>
+      <p id="banner-meta"></p>
+      <div class="row">
+        <button id="banner-yes" type="button">This is my flight</button>
+        <button id="banner-no" type="button" class="ghost">Not me</button>
+      </div>
+    </div>
+
+    <div id="sheet" hidden>
+      <div class="sheet-card" role="dialog" aria-label="Heading and layers">
+        <div class="sheet-head">
+          <h2>Heading &amp; layers</h2>
+          <button id="sheet-close" type="button">Close</button>
+        </div>
+        <p class="field">Heading <span id="sheet-hdg">000°</span></p>
+        <div class="row">
+          <button id="hdg-minus" type="button">−5°</button>
+          <button id="hdg-auto" type="button">Auto</button>
+          <button id="hdg-plus" type="button">+5°</button>
+        </div>
+        <p class="note">Auto uses ADS-B track, then GPS course, then the compass, then the bearing to your destination.</p>
+        <button id="compass-btn" type="button" class="ghost">Enable compass</button>
+        <p id="compass-note" class="note">On iPhone this asks for motion access. In a metal airplane the compass is often wrong.</p>
+        <fieldset>
+          <legend>Labels</legend>
+          <label><input type="checkbox" data-layer="cities" checked> Cities</label>
+          <label><input type="checkbox" data-layer="peaks" checked> Peaks</label>
+          <label><input type="checkbox" data-layer="water" checked> Rivers &amp; lakes</label>
+          <label><input type="checkbox" data-layer="aircraft" checked> Aircraft</label>
+          <label><input type="checkbox" data-layer="sats" checked> Satellites</label>
+          <label><input type="checkbox" data-layer="launches" checked> Launch sites</label>
+        </fieldset>
+        <button id="sheet-find" type="button">Find my plane</button>
+        <button id="sheet-edit" type="button" class="ghost">Edit flight</button>
+      </div>
+    </div>
+
+    <p id="boot-error" hidden role="alert"></p>
+  </div>
+  <noscript>Plane Window needs JavaScript to read your location and draw the view.</noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
