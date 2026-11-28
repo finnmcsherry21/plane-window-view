@@ -2,7 +2,7 @@
 
 A phone-sized view out the window of a flight. It uses the GPS in your hand, a keyless 3D terrain map, and a small atlas of cities, peaks, rivers, and lakes that stays on the phone. Live aircraft, satellites, and the next rocket launch are added when the network allows.
 
-Open it at [finnmcsherry21.github.io/plane-window-view](https://finnmcsherry21.github.io/plane-window-view/) after the site is published from `main`.
+Live: https://finnmcsherry21.github.io/plane-window-view/
 
 ## On a flight
 
