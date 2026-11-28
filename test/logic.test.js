@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  DEFAULT_ALT_M,
+  greatCircle,
+  haversineM,
+  horizonM,
+  interpolate,
+  routeProgress,
+  splitDateline,
+} from "../js/geo.js";
+import {
+  asAirport,
+  buildLabels,
+  callsignCandidates,
+  findAirport,
+  matchOwnShip,
+  parseAdsbdb,
+  parseAircraft,
+  resolveHeading,
+  resolvePosition,
+  searchAirports,
+} from "../js/flight.js";
+import { parseLaunch, parseTLE, satKind } from "../js/live.js";
+
+const require = createRequire(import.meta.url);
+const satellite = require("../vendor/satellite.min.js");
+const airports = JSON.parse(readFileSync(new URL("../data/airports.json", import.meta.url))).map(asAirport);
+
+const SEA = findAirport(airports, "SEA");
+const SFO = findAirport(airports, "SFO");
+
+test("horizon at cruise is a few hundred kilometres", () => {
+  const km = horizonM(10668) / 1000;
+  assert.ok(km > 360 && km < 430, km);
+});
+
+test("SEA to SFO is a southbound great circle", () => {
+  assert.ok(SEA && SFO);
+  const km = haversineM(SEA, SFO) / 1000;
+  assert.ok(km > 1000 && km < 1200, km);
+  const mid = interpolate(SEA, SFO, 0.5);
+  const progress = routeProgress(SEA, SFO, mid);
+  assert.ok(progress.fraction > 0.45 && progress.fraction < 0.55, progress.fraction);
+  const via = haversineM(SEA, mid) + haversineM(mid, SFO);
+  assert.ok(Math.abs(via - haversineM(SEA, SFO)) < 2000);
+  assert.equal(greatCircle(SEA, SFO, 8).length, 9);
+});
+
+test("a route that crosses the date line is split", () => {
+  const lines = splitDateline([
+    { lat: 50, lon: 170 },
+    { lat: 50, lon: 175 },
+    { lat: 50, lon: -175 },
+    { lat: 50, lon: -170 },
+  ]);
+  assert.equal(lines.length, 2);
+});
+
+test("Cascades labels respect the horizon and the forward cone", () => {
+  const pos = { lat: 47.12, lon: -121.76, altM: 10668 };
+  const labels = buildLabels({
+    pos,
+    lookBearing: 180,
+    view: "cockpit",
+    layers: { cities: true, peaks: true, water: true, aircraft: true, sats: true, launches: true },
+    peaks: [
+      { name: "Mt Rainier", lat: 46.8523, lon: -121.7603, ft: 14411 },
+      { name: "Mt Hood", lat: 45.3736, lon: -121.6959, ft: 11249 },
+      { name: "Mt Shasta", lat: 41.4092, lon: -122.1949, ft: 14179 },
+    ],
+    cities: [{ name: "Seattle", lat: 47.6062, lon: -122.3321, pop: 750 }],
+  });
+  const names = labels.map((l) => l.name);
+  assert.ok(names.includes("Mt Rainier"));
+  assert.ok(names.includes("Mt Hood"));
+  assert.ok(!names.includes("Mt Shasta"));
+  assert.ok(!names.includes("Seattle"));
+});
+
+test("flight numbers become ADS-B callsigns", () => {
+  assert.deepEqual(callsignCandidates("ua 234"), ["UA234", "UAL234"]);
+  assert.ok(callsignCandidates("UAL0234").includes("UAL234"));
+  assert.deepEqual(callsignCandidates("AS321").slice(0, 2), ["AS321", "ASA321"]);
+});
+
+test("airport search prefers the IATA code", () => {
+  const hits = searchAirports(airports, "sea");
+  assert.equal(hits[0].iata, "SEA");
+  assert.equal(findAirport(airports, "KSEA").iata, "SEA");
+  assert.equal(searchAirports(airports, "s").length, 0);
+});
+
+test("own-ship match needs to be close in position and altitude", () => {
+  const gps = { lat: 47, lon: -122, altM: 10000, accuracyM: 40 };
+  const near = { hex: "abc", callsign: "UAL1", lat: 47.004, lon: -122.004, altM: 10200, onGround: false, track: 180 };
+  const far = { hex: "def", callsign: "DAL2", lat: 48, lon: -122, altM: 10000, onGround: false, track: 90 };
+  const high = { hex: "fff", callsign: "SWA9", lat: 47.001, lon: -122.001, altM: 12000, onGround: false, track: 10 };
+  assert.equal(matchOwnShip(gps, [far, near, high]).aircraft.hex, "abc");
+  assert.equal(matchOwnShip(gps, [high, far]), null);
+  assert.equal(matchOwnShip({ ...gps, altM: null }, [near]), null);
+});
+
+test("heading falls through ADS-B, GPS, compass, then the route", () => {
+  assert.equal(resolveHeading({ override: 10, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).source, "MANUAL");
+  assert.equal(resolveHeading({ override: null, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).source, "ADSB");
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).deg, 30);
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 2, compass: 40, routeBearing: 50 }).source, "COMPASS");
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: null, gpsSpeed: 0, compass: null, routeBearing: 175 }).source, "ROUTE");
+});
+
+test("missing GPS altitude becomes 35,000 ft, and a stale fix dead-reckons", () => {
+  const now = 1_000_000;
+  const held = resolvePosition({
+    now,
+    gps: { lat: 47, lon: -122, altM: null, accuracyM: 20, speedMps: 200, time: now - 1000 },
+    adsb: null,
+    routeDest: null,
+  });
+  assert.ok(Math.abs(held.altM - DEFAULT_ALT_M) < 1);
+  assert.equal(held.altEstimated, true);
+  const stale = resolvePosition({
+    now: now + 60000,
+    gps: { lat: 47.45, lon: -122.31, altM: 10000, accuracyM: 20, speedMps: 250, time: now },
+    adsb: null,
+    routeDest: SFO,
+  });
+  assert.equal(stale.estimated, true);
+  assert.equal(stale.source, "EST");
+  assert.ok(stale.lat < 47.45);
+  assert.ok(haversineM({ lat: 47.45, lon: -122.31 }, stale) < 20000);
+});
+
+test("route and aircraft payloads parse", () => {
+  const route = parseAdsbdb({
+    response: {
+      flightroute: {
+        callsign_icao: "UAL234",
+        callsign_iata: "UA234",
+        airline: { name: "United Airlines" },
+        origin: { iata_code: "SEA", icao_code: "KSEA", name: "Seattle-Tacoma Intl", municipality: "Seattle", latitude: 47.45, longitude: -122.31 },
+        destination: { iata_code: "SFO", icao_code: "KSFO", name: "San Francisco Intl", municipality: "San Francisco", latitude: 37.62, longitude: -122.38 },
+      },
+    },
+  });
+  assert.equal(route.origin.iata, "SEA");
+  assert.equal(route.destination.icao, "KSFO");
+  const craft = parseAircraft({
+    ac: [
+      { hex: "ABC123", flight: "UAL234  ", t: "B738", lat: 47, lon: -122, alt_baro: 35000, alt_geom: 35500, gs: 450, track: 180 },
+      { hex: "GGG", flight: "N1", lat: 47, lon: -122, alt_baro: "ground" },
+    ],
+  });
+  assert.equal(craft[0].callsign, "UAL234");
+  assert.equal(craft[0].altFt, 35500);
+  assert.equal(craft[1].onGround, true);
+  assert.ok(craft[0].speedMps > 200);
+});
+
+test("launch list payload keeps the pad", () => {
+  const launch = parseLaunch({
+    results: [{
+      name: "Long March 6C | Unknown Payload",
+      net: "2026-11-29T03:50:00Z",
+      status: { abbrev: "Go" },
+      pad: { name: "Launch Complex 9A", latitude: 38.8583, longitude: 111.5802, location: { name: "Taiyuan" } },
+      launch_service_provider: { name: "CASC" },
+    }],
+  });
+  assert.equal(launch.name, "Long March 6C");
+  assert.equal(launch.lat, 38.8583);
+  assert.equal(launch.site, "Taiyuan");
+});
+
+test("ISS elements propagate near 400 km", () => {
+  const text = [
+    "ISS (ZARYA)",
+    "1 25544U 98067A   26332.04031741  .00004674  00000+0  90938-4 0  9999",
+    "2 25544  51.6312 209.2135 0007395  72.8625 287.3173 15.49639368597158",
+  ].join("\n");
+  const [iss] = parseTLE(text);
+  assert.equal(satKind(iss.name), "iss");
+  const satrec = satellite.twoline2satrec(iss.tle1, iss.tle2);
+  const when = new Date("2026-11-28T12:00:00Z");
+  const pv = satellite.propagate(satrec, when);
+  const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(when));
+  assert.ok(geo.height > 390 && geo.height < 460, geo.height);
+});
