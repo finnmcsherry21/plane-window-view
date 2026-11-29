@@ -16,6 +16,7 @@ import {
   buildLabels,
   callsignCandidates,
   findAirport,
+  icaoFirst,
   matchOwnShip,
   parseAdsbdb,
   parseAircraft,
@@ -23,7 +24,8 @@ import {
   resolvePosition,
   searchAirports,
 } from "../js/flight.js";
-import { parseLaunch, parseTLE, satKind } from "../js/live.js";
+import { parseLaunch, parseTLE, pickLive, satKind } from "../js/live.js";
+import { proxied } from "../js/config.js";
 
 const require = createRequire(import.meta.url);
 const satellite = require("../vendor/satellite.min.js");
@@ -187,4 +189,45 @@ test("ISS elements propagate near 400 km", () => {
   const pv = satellite.propagate(satrec, when);
   const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(when));
   assert.ok(geo.height > 390 && geo.height < 460, geo.height);
+});
+
+test("a tracked flight far from the phone becomes the viewpoint", () => {
+  const now = 2_000_000;
+  const gps = { lat: 42.36, lon: -71.06, altM: 20, accuracyM: 10, time: now - 500 };
+  const adsb = { lat: 40.5, lon: -80, altM: 11000, speedMps: 230, track: 270, time: now - 2000, confirmed: true, fresh: true, accuracyM: 80 };
+  assert.equal(resolvePosition({ now, gps, adsb, routeDest: null }).source, "ADSB");
+  const aboard = { ...adsb, lat: 42.37, lon: -71.05 };
+  assert.equal(resolvePosition({ now, gps, adsb: aboard, routeDest: null }).source, "GPS");
+});
+
+test("live lookup keeps only the exact callsign, airborne first", () => {
+  const list = parseAircraft({
+    ac: [
+      { hex: "a1", flight: "UAL2340 ", lat: 40, lon: -80, alt_baro: 30000 },
+      { hex: "a2", flight: "UAL234  ", lat: 40, lon: -80, alt_baro: "ground" },
+      { hex: "a3", flight: "UAL234", lat: 41, lon: -81, alt_baro: 35000, track: 90 },
+    ],
+  });
+  assert.equal(pickLive(list, "UAL234").hex, "a3");
+  assert.equal(pickLive(list, "DAL1"), null);
+  assert.deepEqual(icaoFirst(callsignCandidates("UA 234")), ["UAL234", "UA234"]);
+});
+
+test("proxy URLs wrap the target", () => {
+  assert.equal(proxied("https://api.adsb.lol/v2/callsign/UAL1", ""), null);
+  assert.equal(
+    proxied("https://api.adsb.lol/v2/callsign/UAL1", "https://p.example/"),
+    "https://p.example/?url=https%3A%2F%2Fapi.adsb.lol%2Fv2%2Fcallsign%2FUAL1",
+  );
+});
+
+test("labels still show near the ground", () => {
+  const labels = buildLabels({
+    pos: { lat: 47.45, lon: -122.31, altM: 120 },
+    lookBearing: 0,
+    view: "cockpit",
+    layers: { cities: true },
+    cities: [{ name: "Seattle", lat: 47.6062, lon: -122.3321, pop: 750 }],
+  });
+  assert.deepEqual(labels.map((l) => l.name), ["Seattle"]);
 });

@@ -18,6 +18,7 @@ import {
   airportLabel,
   buildLabels,
   callsignCandidates,
+  icaoFirst,
   closestVertex,
   findAirport,
   loadFlight,
@@ -31,10 +32,12 @@ import {
   resolveHeading,
   resolvePosition,
   matchOwnShip,
+  offRouteM,
   routeBearing,
 } from "./flight.js";
 import {
   ensureSatellites,
+  liveByCallsign,
   loadAircraft,
   loadLaunch,
   lookupRoute,
@@ -43,6 +46,7 @@ import {
   visibleSatsAsync,
 } from "./live.js";
 import { createView } from "./view.js";
+import { proxyBase } from "./config.js";
 
 const BASE = new URL("..", import.meta.url);
 const asset = (path) => new URL(path, BASE).href;
@@ -68,6 +72,7 @@ const state = {
   aircraft: [],
   aircraftAt: 0,
   aircraftNote: "",
+  liveNote: "",
   launch: null,
   sats: [],
   satNote: "",
@@ -207,6 +212,7 @@ function showStage() {
 async function bootStage() {
   try {
     if (!sim) startGps();
+    refreshAircraft(); // start the live lookup while the map library loads
     $("waiting").hidden = false;
     $("waiting-text").textContent = "Loading terrain…";
     await Promise.all([
@@ -223,9 +229,8 @@ async function bootStage() {
   }
   $("waiting").hidden = true;
   refreshLaunch();
-  refreshAircraft();
   refreshSats();
-  aircraftTimer = window.setInterval(refreshAircraft, 45000);
+  aircraftTimer = window.setInterval(refreshAircraft, 15000);
   satTimer = window.setInterval(() => refreshSats(), 8000);
   window.setTimeout(() => refreshSats(true), 4000);
 }
@@ -391,23 +396,69 @@ async function onLookup() {
     note.textContent = "Enter a flight number, like UA 234.";
     return;
   }
-  note.textContent = "Looking up the route…";
-  for (const candidate of candidates) {
+  note.textContent = "Looking up the flight…";
+  state.own = null;
+  let routeText = "";
+  let found = null;
+  for (const candidate of icaoFirst(candidates)) {
     try {
       const route = await lookupRoute(candidate);
       if (!route) continue;
+      found = route;
       state.callsign = route.callsign || candidate;
       state.origin = route.origin;
       state.destination = route.destination;
-      $("flight-input").value = state.callsign;
-      fillInputs();
-      note.textContent = `${route.airline || state.callsign}: ${airportCode(route.origin)} → ${airportCode(route.destination)}`;
-      return;
+      routeText = `${route.airline || state.callsign}: ${airportCode(route.origin)} → ${airportCode(route.destination)}`;
+      break;
     } catch {
       /* try the next form of the callsign */
     }
   }
-  note.textContent = "No route found. Enter the airports.";
+  if (!found) state.callsign = icaoFirst(candidates)[0];
+  fillInputs();
+  note.textContent = (routeText || "No published route.") + " Checking for a live position…";
+  const live = await trackFlight(found ? [state.callsign] : icaoFirst(candidates));
+  // adsbdb's callsign routes are crowd-sourced and can be out of date. Trust the aircraft.
+  if (found && live.aircraft && offRouteM(state.origin, state.destination, live.aircraft) > 250000) {
+    routeText = `${found.airline || state.callsign}: the published route (${airportCode(found.origin)} → ${airportCode(found.destination)}) doesn't match where it is, so it was cleared. Enter the airports if you know them`;
+    state.origin = null;
+    state.destination = null;
+    fillInputs();
+  }
+  const liveText = live.aircraft
+    ? `Live now: ${live.aircraft.callsign} at ${formatAltM(live.aircraft.altM)}${live.aircraft.track != null ? `, track ${formatHdg(live.aircraft.track)}` : ""}.`
+    : live.needsProxy
+      ? "Live position needs a proxy (see README), so the view will use your GPS."
+      : live.error
+        ? "Live feed unavailable right now."
+        : "Not in the air right now.";
+  note.textContent = `${routeText ? routeText + "." : "No published route. Enter the airports."} ${liveText}`;
+  persist();
+  state.routeLines = null;
+}
+
+/**
+ * Look up a live ADS-B position for the first callsign that is airborne, and lock onto
+ * it as your aircraft. Returns { aircraft } or { needsProxy } / { error } / {}.
+ */
+async function trackFlight(callsigns) {
+  for (const cs of callsigns) {
+    try {
+      const ac = await liveByCallsign(cs);
+      if (!ac) continue;
+      state.aircraft = [ac, ...state.aircraft.filter((a) => a.hex !== ac.hex)];
+      state.aircraftAt = Date.now();
+      state.own = { hex: ac.hex, callsign: ac.callsign };
+      state.callsign = ac.callsign;
+      state.liveNote = `Tracking ${ac.callsign} live`;
+      return { aircraft: ac };
+    } catch (err) {
+      state.liveNote = err?.needsProxy ? "Live position needs a proxy" : "Live feed unavailable";
+      return err?.needsProxy ? { needsProxy: true } : { error: true };
+    }
+  }
+  state.liveNote = callsigns.length ? `${callsigns[0]} not airborne` : "";
+  return {};
 }
 
 async function findMyPlane() {
@@ -508,13 +559,23 @@ function dismissBanner() {
   $("find-note").textContent = "Okay — not locking onto that aircraft.";
 }
 
+let aircraftTick = 0;
+
 async function refreshAircraft() {
-  if (!state.layers.aircraft) {
+  const own = state.own?.callsign || state.callsign;
+  if (own) await trackFlight(icaoFirst(callsignCandidates(own)));
+  if (!state.layers.aircraft || (aircraftTick++ % 3) !== 0) return;
+  const { pos } = currentPosition();
+  if (!pos) return;
+  try {
+    const nearby = await loadAircraft(pos.lat, pos.lon);
+    const mine = state.own && state.aircraft.find((a) => a.hex === state.own.hex);
+    state.aircraft = mine && !nearby.some((a) => a.hex === mine.hex) ? [mine, ...nearby] : nearby;
+    state.aircraftAt = Date.now();
     state.aircraftNote = "";
-    return;
+  } catch (err) {
+    state.aircraftNote = err?.needsProxy ? "No live traffic (needs proxy)" : "Aircraft feed unavailable";
   }
-  // See findMyPlane: a browser cannot read adsb.lol, and airplanes.live is closed.
-  state.aircraftNote = "No live traffic";
 }
 
 function maybeAutoOwn(pos) {
@@ -617,6 +678,7 @@ function renderHud(pos, heading) {
     const when = formatWhen(state.launch.net);
     extra.push(`Next launch  ${state.launch.name}${when ? "  ·  " + when : ""}${state.launch.stale ? "  ·  saved" : ""}`);
   }
+  if (state.liveNote) extra.push(state.liveNote);
   if (state.aircraftNote) extra.push(state.aircraftNote);
   else if (state.layers.aircraft && state.aircraft.length) extra.push(`${state.aircraft.length} aircraft nearby`);
   if (state.satNote && state.layers.sats) extra.push(state.satNote);
@@ -725,6 +787,7 @@ async function openFromForm(event) {
   await resolveField("origin", $("origin-input"));
   await resolveField("destination", $("dest-input"));
   state.callsign = $("flight-input").value.trim().toUpperCase();
+  if (state.own && !callsignCandidates(state.callsign).includes(state.own.callsign.toUpperCase())) state.own = null;
   persist();
   state.routeLines = null;
   showStage();
@@ -735,6 +798,7 @@ const landmarksPromise = fetch(asset("data/landmarks.json")).then((r) => r.json(
 const padsPromise = fetch(asset("data/launch-sites.json")).then((r) => r.json());
 
 async function init() {
+  proxyBase(); // remember a ?proxy= from the address bar on this device
   sim = readSim();
   if (sim) document.documentElement.dataset.sim = "1";
   airports = await airportsPromise;

@@ -1,6 +1,7 @@
 /** Keyless live feeds. Each call fails soft; the view keeps working without them. */
 
 import { parseAdsbdb, parseAircraft } from "./flight.js";
+import { proxied } from "./config.js";
 
 export function aircraftUrl(lat, lon, distNm = 40) {
   const dist = Math.max(5, Math.min(80, Math.round(distNm)));
@@ -37,13 +38,68 @@ export async function lookupRoute(callsign) {
   return parseAdsbdb(result.data);
 }
 
+export const CALLSIGN_URLS = [
+  (cs) => `https://api.adsb.lol/v2/callsign/${encodeURIComponent(cs)}`,
+  (cs) => `https://opendata.adsb.fi/api/v2/callsign/${encodeURIComponent(cs)}`,
+];
+
+let directBlocked = false;
+
+/**
+ * adsb.lol and adsb.fi send no Access-Control-Allow-Origin, so a direct browser
+ * fetch fails. Use the configured proxy; try direct once in case that changes.
+ * Throws an error with needsProxy=true when there is no way through.
+ */
+async function liveJson(url) {
+  const via = proxied(url);
+  if (via) {
+    const result = await fetchWithTimeout(via, 10000, "json");
+    return result.data || null;
+  }
+  if (directBlocked) {
+    const err = new Error("needs-proxy");
+    err.needsProxy = true;
+    throw err;
+  }
+  try {
+    const result = await fetchWithTimeout(url, 10000, "json");
+    return result.data || null;
+  } catch (cause) {
+    if (cause?.name === "TypeError") directBlocked = true;
+    const err = new Error("needs-proxy");
+    err.needsProxy = true;
+    throw err;
+  }
+}
+
 export async function loadAircraft(lat, lon) {
-  // adsb.lol answers from a server but sends no Access-Control-Allow-Origin.
-  // A browser fetch is blocked and the console cannot be silenced, so callers
-  // should treat a rejection as "feed unavailable" and not retry in a loop.
-  const result = await fetchWithTimeout(aircraftUrl(lat, lon, 40), 10000, "json");
-  if (!result.data) return [];
-  return parseAircraft(result.data);
+  const data = await liveJson(aircraftUrl(lat, lon, 40));
+  return data ? parseAircraft(data) : [];
+}
+
+/** Pick the record for this callsign: airborne first, then the most recently seen. */
+export function pickLive(list, callsign) {
+  const want = String(callsign || "").toUpperCase().replace(/\s+/g, "");
+  const same = list.filter((a) => a.callsign.toUpperCase().replace(/\s+/g, "") === want);
+  return same.find((a) => !a.onGround) || same[0] || null;
+}
+
+/** Live position for one callsign, or null when it is not in the air right now. */
+export async function liveByCallsign(callsign) {
+  let lastErr = null;
+  for (const make of CALLSIGN_URLS) {
+    try {
+      const data = await liveJson(make(callsign));
+      const hit = data ? pickLive(parseAircraft(data), callsign) : null;
+      if (hit) return hit;
+      lastErr = null;
+    } catch (err) {
+      lastErr = err;
+      if (err.needsProxy) break;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return null;
 }
 
 export function parseLaunch(data) {

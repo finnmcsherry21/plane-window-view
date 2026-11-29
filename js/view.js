@@ -2,7 +2,7 @@
 
 import { bearingDeg, haversineM, norm180 } from "./geo.js";
 
-const PITCH = { left: 83, right: 83, cockpit: 78, map: 0 };
+const PITCH = { left: 83, right: 83, cockpit: 78, map: 55 };
 const EMPTY = { type: "FeatureCollection", features: [] };
 
 function demSource() {
@@ -16,38 +16,76 @@ function demSource() {
   };
 }
 
+const IMAGERY = {
+  type: "raster",
+  tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+  tileSize: 256,
+  maxzoom: 19,
+  attribution: "Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+};
+
+// Place and water names from the OpenFreeMap vector style, drawn over the imagery.
+const KEEP_LABEL = /^(label_|water_name|waterway_line_label|airport)/;
+
+function satelliteLayers() {
+  return [
+    { id: "bg", type: "background", paint: { "background-color": "#0b1014" } },
+    { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 0 } },
+    {
+      id: "hills",
+      type: "hillshade",
+      source: "dem",
+      paint: {
+        "hillshade-exaggeration": 0.25,
+        "hillshade-shadow-color": "#000000",
+        "hillshade-highlight-color": "#ffffff",
+        "hillshade-accent-color": "#000000",
+      },
+    },
+  ];
+}
+
+function brightLabel(layer) {
+  const paint = { ...(layer.paint || {}) };
+  paint["text-color"] = layer.id.startsWith("water") || layer.id.startsWith("waterway") ? "#bfe6f2" : "#ffffff";
+  paint["text-halo-color"] = "rgba(0, 0, 0, 0.85)";
+  paint["text-halo-width"] = 1.6;
+  paint["text-halo-blur"] = 0.4;
+  return { ...layer, paint };
+}
+
 async function buildStyle() {
+  const style = {
+    version: 8,
+    sources: { imagery: IMAGERY, dem: demSource() },
+    layers: satelliteLayers(),
+    sky: {
+      "sky-color": "#3f78b5",
+      "horizon-color": "#cfe3f0",
+      "fog-color": "#d8e6ee",
+      "sky-horizon-blend": 0.6,
+      "horizon-fog-blend": 0.7,
+      "fog-ground-blend": 0.85,
+      "atmosphere-blend": 0.8,
+    },
+    metadata: { planeSource: "satellite" },
+  };
   try {
     const res = await fetch("https://tiles.openfreemap.org/styles/liberty");
     if (!res.ok) throw new Error(String(res.status));
-    const style = await res.json();
-    style.layers = (style.layers || []).filter((layer) => layer.type !== "symbol");
-    delete style.sprite;
-    delete style.glyphs;
-    style.sources.dem = demSource();
-    style.metadata = { ...(style.metadata || {}), planeSource: "openfreemap" };
-    return style;
+    const vector = await res.json();
+    const labels = (vector.layers || []).filter((layer) => layer.type === "symbol" && KEEP_LABEL.test(layer.id));
+    const used = new Set(labels.map((layer) => layer.source));
+    for (const name of used) if (vector.sources?.[name]) style.sources[name] = vector.sources[name];
+    if (vector.glyphs) style.glyphs = vector.glyphs;
+    if (vector.sprite) style.sprite = vector.sprite;
+    style.layers.push(...labels.map(brightLabel));
+    style.metadata.planeLabels = "openfreemap";
   } catch {
-    return {
-      version: 8,
-      sources: { dem: demSource() },
-      layers: [
-        { id: "bg", type: "background", paint: { "background-color": "#101614" } },
-        {
-          id: "hills",
-          type: "hillshade",
-          source: "dem",
-          paint: {
-            "hillshade-exaggeration": 0.45,
-            "hillshade-shadow-color": "#05080c",
-            "hillshade-highlight-color": "#d5e4ee",
-            "hillshade-accent-color": "#1b3c48",
-          },
-        },
-      ],
-      metadata: { planeSource: "relief" },
-    };
+    // Imagery and terrain still draw; the app's own atlas labels stay on top.
+    style.metadata.planeLabels = "atlas-only";
   }
+  return style;
 }
 
 function lineLayer(id, color, width, dash) {
@@ -82,6 +120,37 @@ export function createView(container, labelRoot) {
   let mapFramed = false;
   let lastCam = null;
   const els = new Map();
+  let plane = null;
+
+  function planeElement() {
+    const el = document.createElement("div");
+    el.className = "plane-marker";
+    el.setAttribute("aria-label", "Your aircraft");
+    el.innerHTML = '<svg viewBox="0 0 64 64" width="54" height="54" aria-hidden="true">'
+      + '<path d="M32 3c2.2 0 3.6 2.4 3.6 5.4v15.2l22.4 13.2v5.6l-22.4-7v12.4l6.4 4.8v4.4L32 54.4 22 57v-4.4l6.4-4.8V35.4l-22.4 7v-5.6l22.4-13.2V8.4C28.4 5.4 29.8 3 32 3z"'
+      + ' fill="#ffc14d" stroke="#1a1206" stroke-width="2" stroke-linejoin="round"/></svg>';
+    return el;
+  }
+
+  function syncPlane(pos, heading, view) {
+    if (!map || !ready || !maplibre?.Marker) return;
+    if (view !== "map" || !pos) {
+      if (plane) plane.getElement().hidden = true;
+      return;
+    }
+    if (!plane) {
+      plane = new maplibre.Marker({
+        element: planeElement(),
+        rotationAlignment: "map",
+        pitchAlignment: "viewport",
+        anchor: "center",
+      }).setLngLat([pos.lon, pos.lat]).addTo(map);
+    }
+    plane.getElement().hidden = false;
+    plane.setLngLat([pos.lon, pos.lat]);
+    // Rotation is relative to true north because the marker is aligned to the map.
+    plane.setRotation(Number.isFinite(heading) ? heading : 0);
+  }
 
   function setInteractive(on) {
     if (!map) return;
@@ -102,12 +171,13 @@ export function createView(container, labelRoot) {
       setInteractive(true);
       if (!follow) return;
       if (!mapFramed) {
-        const alt = Math.min(280000, Math.max(pos.altM * 16, 70000));
-        const cam = map.calculateCameraOptionsFromCameraLngLatAltRotation([pos.lon, pos.lat], alt, bearing, 0, 0);
-        map.jumpTo(cam);
+        // Zoom as if looking straight down from well above the aircraft, then tilt for 3D.
+        const alt = Math.min(280000, Math.max(pos.altM * 10, 50000));
+        const flat = map.calculateCameraOptionsFromCameraLngLatAltRotation([pos.lon, pos.lat], alt, bearing, 0, 0);
+        map.jumpTo({ center: [pos.lon, pos.lat], zoom: flat.zoom, bearing, pitch: PITCH.map });
         mapFramed = true;
       } else {
-        map.jumpTo({ center: [pos.lon, pos.lat], bearing, pitch: 0 });
+        map.jumpTo({ center: [pos.lon, pos.lat], bearing, pitch: PITCH.map });
       }
       lastCam = { view, bearing };
       return;
@@ -164,9 +234,20 @@ export function createView(container, labelRoot) {
     };
   }
 
+  function labelBand() {
+    const rootBox = labelRoot.getBoundingClientRect();
+    const top = document.getElementById("top")?.getBoundingClientRect();
+    const bottom = document.getElementById("bottom")?.getBoundingClientRect();
+    // The anchor is the label's bottom tick; the card itself sits about 30px above it.
+    const minY = (top && top.height ? top.bottom - rootBox.top : 0) + 34;
+    const maxY = (bottom && bottom.height ? bottom.top - rootBox.top : rootBox.height) - 6;
+    return { minY, maxY };
+  }
+
   function syncLabels(labels, viewer, heading, view) {
     const keep = new Set();
     const placed = [];
+    const band = labelBand();
     for (const label of labels) {
       keep.add(label.id);
       let el = els.get(label.id);
@@ -193,14 +274,14 @@ export function createView(container, labelRoot) {
         el.hidden = true;
         continue;
       }
-      let y = pt.y;
-      for (const prev of placed) {
-        if (Math.abs(prev.x - pt.x) < 96 && Math.abs(prev.y - y) < 34) y = prev.y - 36;
-      }
-      placed.push({ x: pt.x, y });
       const w = labelRoot.clientWidth;
-      const h = labelRoot.clientHeight;
-      const on = pt.x > 4 && pt.x < w - 4 && y > 198 && y < h - 112;
+      let y = pt.y;
+      const clash = (yy) => placed.some((prev) => Math.abs(prev.x - pt.x) < 96 && Math.abs(prev.y - yy) < 34);
+      // Stack upward a few rows; a label with no room left is dropped rather than
+      // moved far from the place it names.
+      for (let step = 0; step < 3 && clash(y); step++) y -= 36;
+      const on = pt.x > 4 && pt.x < w - 4 && y >= band.minY && y < band.maxY && !clash(y);
+      if (on) placed.push({ x: pt.x, y });
       el.hidden = !on;
       el.style.transform = `translate3d(${pt.x}px, ${y}px, 0) translate(-50%, -100%)`;
     }
@@ -271,6 +352,8 @@ export function createView(container, labelRoot) {
         if (problems.length < 6 && !problems.includes(msg)) problems.push(msg);
       });
       map.addControl(new maplibre.AttributionControl({ compact: true }), "bottom-left");
+      // Compact attribution starts expanded; keep it to the (i) button on small screens.
+      map.once("load", () => container.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show"));
       map.on("dragstart", () => { if (mode === "map") follow = false; });
       // style.load can fire inside the constructor, before a listener exists.
       await new Promise((resolve) => {
@@ -283,6 +366,7 @@ export function createView(container, labelRoot) {
       const enable = () => {
         if (!map.getSource("dem")) map.addSource("dem", demSource());
         map.setTerrain({ source: "dem", exaggeration: 1.8 });
+        if (style.sky && map.setSky) map.setSky(style.sky);
         ready = true;
         setGeoJSON("route", [], "#8fd8ea", 2, [1.2, 1.4]);
         setGeoJSON("rivers", [], "#6ea8b8", 1.4);
@@ -310,10 +394,13 @@ export function createView(container, labelRoot) {
         if (routeLines) setGeoJSON("route", routeLines, "#8fd8ea", 2.2, [1.2, 1.4]);
         if (riverLines) setGeoJSON("rivers", riverLines, "#6ea8b8", 1.5);
       }
+      syncPlane(pos, heading, view);
       syncLabels(labels || [], pos, heading, view);
     },
     resize() { if (map) map.resize(); },
     destroy() {
+      if (plane) plane.remove();
+      plane = null;
       if (map) map.remove();
       map = null;
       els.forEach((el) => el.remove());

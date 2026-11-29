@@ -6,6 +6,7 @@ import {
   bearingDeg,
   formatFt,
   formatNm,
+  greatCircle,
   haversineM,
   horizonM,
   norm180,
@@ -96,6 +97,12 @@ export function searchAirports(list, query, limit = 6) {
   }
   scored.sort((x, y) => y.score - x.score || (y.a.iata ? 1 : 0) - (x.a.iata ? 1 : 0) || x.a.name.length - y.a.name.length);
   return scored.slice(0, limit).map((x) => x.a);
+}
+
+/** Candidates with ICAO-style callsigns (UAL234) first, which is what ADS-B broadcasts. */
+export function icaoFirst(candidates) {
+  const icao = candidates.filter((c) => /^[A-Z]{3}\d/.test(c));
+  return [...icao, ...candidates.filter((c) => !icao.includes(c))];
 }
 
 export function callsignCandidates(input) {
@@ -212,7 +219,11 @@ function usableFix(fix, now, maxAge, maxAcc) {
  * then dead-reckon along the great circle at the last ground speed.
  */
 export function resolvePosition({ now, gps, adsb, routeDest }) {
-  if (usableFix(gps, now, 12000, 8000)) {
+  // A confirmed, fresh aircraft far from the phone means you are following a flight
+  // from the ground, so ride along with the aircraft instead of the phone.
+  const remote = adsb?.confirmed && adsb.fresh && usableFix(adsb, now, 50000, 20000)
+    && usableFix(gps, now, 12000, 8000) && haversineM(gps, adsb) > 50000;
+  if (!remote && usableFix(gps, now, 12000, 8000)) {
     return {
       lat: gps.lat,
       lon: gps.lon,
@@ -326,7 +337,9 @@ export function buildLabels({
   airports = [],
 }) {
   if (!pos) return [];
-  const horizon = horizonM(pos.altM);
+  // Near the ground the geometric horizon is only a few km, and the tilted map shows far
+  // more than that, so give labels a floor.
+  const horizon = Math.max(horizonM(pos.altM), view === "map" ? 200000 : 60000);
   const cone = view === "map" ? 180 : view === "cockpit" ? 58 : 64;
   const out = [];
   const add = (partial) => pushLabel(out, pos, lookBearing, view, cone, { horizonM: horizon, ...partial });
@@ -420,6 +433,14 @@ export function closestVertex(pos, coords) {
       best = point;
     }
   }
+  return best;
+}
+
+/** Distance from a point to the great-circle route, sampled. */
+export function offRouteM(origin, destination, point, steps = 120) {
+  if (!validAirport(origin) || !validAirport(destination) || !point) return 0;
+  let best = Infinity;
+  for (const p of greatCircle(origin, destination, steps)) best = Math.min(best, haversineM(p, point));
   return best;
 }
 

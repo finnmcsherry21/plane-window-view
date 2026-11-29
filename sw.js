@@ -1,11 +1,12 @@
-const SHELL = "plane-window-shell-v1";
-const TILES = "plane-window-tiles-v1";
+const SHELL = "plane-window-shell-v2";
+const TILES = "plane-window-tiles-v2";
 const FILES = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./css/app.css",
   "./js/app.js",
+  "./js/config.js",
   "./js/geo.js",
   "./js/flight.js",
   "./js/live.js",
@@ -44,6 +45,7 @@ self.addEventListener("activate", (event) => {
 function isTile(url) {
   if (url.hostname.endsWith("basemaps.cartocdn.com")) return true;
   if (url.hostname === "tiles.openfreemap.org") return true;
+  if (url.hostname === "server.arcgisonline.com" && url.pathname.includes("/World_Imagery/")) return true;
   return url.hostname === "s3.amazonaws.com" && url.pathname.includes("/elevation-tiles-prod/");
 }
 
@@ -94,7 +96,7 @@ self.addEventListener("fetch", (event) => {
     const res = await fetch(request);
     if (res.ok) {
       cache.put(request, res.clone());
-      trim(cache, 180);
+      trim(cache, 400);
     }
     return res;
   })());
