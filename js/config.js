@@ -6,7 +6,7 @@
  * (it is remembered on that device; ?proxy=off forgets it).
  */
 
-export const DEFAULT_PROXY = "";
+export const DEFAULT_PROXY = "https://plane-proxy.finnmcsherry.workers.dev/";
 
 const KEY = "plane-window-proxy";
 
