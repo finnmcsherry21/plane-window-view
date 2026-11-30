@@ -9,13 +9,11 @@ Live: https://finnmcsherry21.github.io/plane-window-view/
 Load the page once while you still have decent Wi-Fi, ideally before you board. The first visit downloads the map library (about 1 MB before compression) and the airport list. After that, a service worker keeps the app, the atlas, and map tiles you have already seen.
 
 1. Allow location. Altitude comes from the GPS fix. If the phone has no altitude, the view uses 35,000 ft and marks it **EST**.
-2. Optional: enter a flight number (`UA 234` or `UAL234`) and tap **Look up**. That asks [adsbdb](https://www.adsbdb.com/) for the published origin and destination, then asks adsb.lol / adsb.fi for the aircraft's live ADS-B position (this needs the proxy below). If the flight is airborne, the view locks onto it, and it polls every 15 seconds. If you are far from the aircraft (following a flight from the ground), the view rides along with the aircraft instead of your GPS. If adsbdb's route doesn't match where the aircraft actually is, the route is cleared rather than shown wrong. If it misses, type the airports. Search works with the city, the IATA code, or the ICAO code.
-3. **Find my plane** compares your GPS position and altitude with nearby ADS-B traffic and asks you to confirm before it uses that callsign, track, and altitude. It will also fill the route when one is published.
+2. Optional: enter a flight number (`AS 123` or `ASA123`) and tap **Look up**. The page tries [adsbdb](https://api.adsbdb.com/) (IATA and ICAO forms), then [hexdb](https://hexdb.io/). Both allow browser requests. The status line names which source answered. Live position, when the aircraft is airborne, comes from adsb.lol then adsb.fi through the small proxy below. If that fails, your GPS and the origin–destination great circle are used anyway.
+3. **Find my plane** uses your GPS and the nearest aircraft at cruise altitude. A phone that reports no altitude still matches. It asks you to confirm. If no live feed answers, the view keeps using GPS plus the airports you entered.
 4. **Show the view.** The last flight is remembered on the phone.
 
-**Left**, **Forward**, and **Right** look out those windows. **Map** is a tilted, track-up 3D view with your aircraft drawn at its position and rotated to its heading; pinch to zoom, and tap **Recenter** after you drag.
-
-Heading is chosen in this order: a manual setting, your confirmed aircraft’s ADS-B track, GPS course once you’re moving, the compass, then the great-circle bearing to the destination. Tap the heading to nudge it by 5° or to turn the compass on. iPhone will ask for motion permission. A metal fuselage usually makes the compass worse than the GPS track.
+**Left window**, **Forward**, and **Right window** look 90° left, ahead, and 90° right of the flight track. **Map** is the overhead 3D view. The track is ADS-B heading, then GPS course, then the bearing from origin to destination. There is no compass.
 
 If GPS drops out but you had a speed and a destination, the view dead-reckons along the great circle and labels the position **EST**. The route line and the “nm left” readout are the progress along that path.
 
@@ -45,7 +43,7 @@ Nothing is uploaded. The flight you typed stays in `localStorage`. Location leav
 
 ## Install
 
-In Safari or Chrome, use **Add to Home Screen**. The manifest opens it full screen. HTTPS on GitHub Pages is what iOS needs for precise location and the compass prompt.
+In Safari or Chrome, use **Add to Home Screen**. The manifest opens it full screen. HTTPS on GitHub Pages is what iOS needs for precise location.
 
 ## Local testing
 

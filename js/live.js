@@ -33,9 +33,36 @@ async function fetchWithTimeout(url, timeoutMs, as = "text") {
 }
 
 export async function lookupRoute(callsign) {
-  const result = await fetchWithTimeout(ROUTE_URL + encodeURIComponent(callsign), 10000, "json");
+  const result = await fetchWithTimeout(ROUTE_URL + encodeURIComponent(callsign), 8000, "json");
   if (result.notFound || !result.data) return null;
   return parseAdsbdb(result.data);
+}
+
+/**
+ * Published route, browser-direct only. adsbdb and hexdb both send
+ * Access-Control-Allow-Origin: *. adsb.lol does not, so it is not called here.
+ */
+export async function lookupPublishedRoute(candidates) {
+  const notes = [];
+  for (const cs of candidates) {
+    try {
+      const route = await lookupRoute(cs);
+      if (route) return { route, source: "adsbdb", notes };
+      notes.push(`adsbdb ${cs}: no route`);
+    } catch (err) {
+      notes.push(`adsbdb ${cs}: ${err?.message || "failed"}`);
+    }
+  }
+  for (const cs of candidates) {
+    try {
+      const result = await fetchWithTimeout(`https://hexdb.io/api/v1/route/iata/${encodeURIComponent(cs)}`, 8000, "json");
+      if (result?.data?.route) return { hexdb: result.data, source: "hexdb", notes };
+      notes.push(`hexdb ${cs}: no route`);
+    } catch (err) {
+      notes.push(`hexdb ${cs}: ${err?.message || "failed"}`);
+    }
+  }
+  return { route: null, source: null, notes };
 }
 
 export const CALLSIGN_URLS = [
@@ -52,21 +79,17 @@ let directBlocked = false;
  */
 async function liveJson(url) {
   const via = proxied(url);
-  if (via) {
-    const result = await fetchWithTimeout(via, 10000, "json");
-    return result.data || null;
-  }
-  if (directBlocked) {
-    const err = new Error("needs-proxy");
+  if (!via) {
+    const err = new Error("no ADS-B proxy configured");
     err.needsProxy = true;
     throw err;
   }
   try {
-    const result = await fetchWithTimeout(url, 10000, "json");
+    const result = await fetchWithTimeout(via, 8000, "json");
     return result.data || null;
   } catch (cause) {
-    if (cause?.name === "TypeError") directBlocked = true;
-    const err = new Error("needs-proxy");
+    directBlocked = true;
+    const err = new Error(`proxy ${cause?.message || "failed"}`);
     err.needsProxy = true;
     throw err;
   }
@@ -88,10 +111,15 @@ export function pickLive(list, callsign) {
 export async function liveByCallsign(callsign) {
   let lastErr = null;
   for (const make of CALLSIGN_URLS) {
+    const url = make(callsign);
+    const source = url.includes("adsb.fi") ? "adsb.fi" : "adsb.lol";
     try {
-      const data = await liveJson(make(callsign));
+      const data = await liveJson(url);
       const hit = data ? pickLive(parseAircraft(data), callsign) : null;
-      if (hit) return hit;
+      if (hit) {
+        hit.source = source;
+        return hit;
+      }
       lastErr = null;
     } catch (err) {
       lastErr = err;

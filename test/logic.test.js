@@ -101,16 +101,20 @@ test("own-ship match needs to be close in position and altitude", () => {
   const far = { hex: "def", callsign: "DAL2", lat: 48, lon: -122, altM: 10000, onGround: false, track: 90 };
   const high = { hex: "fff", callsign: "SWA9", lat: 47.001, lon: -122.001, altM: 12000, onGround: false, track: 10 };
   assert.equal(matchOwnShip(gps, [far, near, high]).aircraft.hex, "abc");
-  assert.equal(matchOwnShip(gps, [high, far]), null);
-  assert.equal(matchOwnShip({ ...gps, altM: null }, [near]), null);
+  const fallback = matchOwnShip(gps, [high, far]);
+  assert.equal(fallback.aircraft.hex, "fff");
+  assert.equal(fallback.how, "nearest-cruise");
+  const cruise = matchOwnShip({ ...gps, altM: null }, [near]);
+  assert.equal(cruise.aircraft.hex, "abc");
+  assert.equal(cruise.how, "nearest-cruise");
 });
 
-test("heading falls through ADS-B, GPS, compass, then the route", () => {
-  assert.equal(resolveHeading({ override: 10, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).source, "MANUAL");
-  assert.equal(resolveHeading({ override: null, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).source, "ADSB");
-  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 100, compass: 40, routeBearing: 50 }).deg, 30);
-  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 2, compass: 40, routeBearing: 50 }).source, "COMPASS");
-  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: null, gpsSpeed: 0, compass: null, routeBearing: 175 }).source, "ROUTE");
+test("heading falls through ADS-B, GPS, then the route", () => {
+  assert.equal(resolveHeading({ override: 10, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, routeBearing: 50 }).source, "MANUAL");
+  assert.equal(resolveHeading({ override: null, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, routeBearing: 50 }).source, "ADSB");
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 100, routeBearing: 50 }).deg, 30);
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: 30, gpsSpeed: 2, routeBearing: 175 }).source, "ROUTE");
+  assert.equal(resolveHeading({ override: null, adsb: null, gpsCourse: null, gpsSpeed: 0, routeBearing: 175 }).source, "ROUTE");
 });
 
 test("missing GPS altitude becomes 35,000 ft, and a stale fix dead-reckons", () => {

@@ -174,37 +174,53 @@ export function parseAircraft(payload) {
 
 /**
  * Match the phone to a nearby airborne aircraft.
- * Horizontal limit tightens around GPS accuracy. Vertical limit is about 1,600 ft,
- * wide enough for a phone barometer error and tight enough to skip the flight level above.
+ * A cabin GPS often has no altitude, so a tight vertical match is tried first and
+ * then the nearest aircraft already at cruise altitude.
  */
 export function matchOwnShip(gps, aircraft) {
   if (!gps || !Number.isFinite(gps.lat)) return null;
   const acc = Math.max(30, gps.accuracyM || 0);
-  const horizLimit = Math.min(6000, Math.max(2200, acc * 3));
+  const horizLimit = Math.min(12000, Math.max(4000, acc * 4));
+  const flying = aircraft.filter((ac) => !ac.onGround && ac.altM != null && Number.isFinite(ac.lat));
   const hits = [];
-  for (const ac of aircraft) {
-    if (ac.onGround || ac.altM == null) continue;
-    const d = haversineM(gps, ac);
-    if (d > horizLimit) continue;
-    if (gps.altM == null) continue;
-    const vert = Math.abs(gps.altM - ac.altM);
-    if (vert > 500) continue;
-    hits.push({ aircraft: ac, distanceM: d, vertM: vert, score: d + vert * 0.4 });
+  if (gps.altM != null) {
+    for (const ac of flying) {
+      const d = haversineM(gps, ac);
+      if (d > horizLimit) continue;
+      const vert = Math.abs(gps.altM - ac.altM);
+      if (vert > 800) continue;
+      hits.push({ aircraft: ac, distanceM: d, vertM: vert, score: d + vert * 0.35, how: "altitude" });
+    }
+  }
+  if (!hits.length) {
+    for (const ac of flying) {
+      if (ac.altM < 2500) continue;
+      const d = haversineM(gps, ac);
+      if (d > 20000) continue;
+      hits.push({ aircraft: ac, distanceM: d, vertM: null, score: d, how: "nearest-cruise" });
+    }
   }
   hits.sort((a, b) => a.score - b.score);
   if (!hits.length) return null;
   const best = hits[0];
-  const ambiguous = hits.length > 1 && hits[1].distanceM < best.distanceM * 1.5;
+  const ambiguous = hits.length > 1 && hits[1].distanceM < best.distanceM * 1.5 + 400;
   return { ...best, ambiguous, others: hits.length };
 }
 
-export function resolveHeading({ override, adsb, gpsCourse, gpsSpeed, compass, routeBearing }) {
+export function resolveHeading({ override, adsb, gpsCourse, gpsSpeed, routeBearing }) {
   if (override != null && Number.isFinite(override)) return { deg: normDeg(override), source: "MANUAL" };
   if (adsb && adsb.fresh && Number.isFinite(adsb.track)) return { deg: normDeg(adsb.track), source: "ADSB" };
   if (Number.isFinite(gpsCourse) && (gpsSpeed || 0) > 12) return { deg: normDeg(gpsCourse), source: "GPS" };
-  if (Number.isFinite(compass)) return { deg: normDeg(compass), source: "COMPASS" };
   if (Number.isFinite(routeBearing)) return { deg: normDeg(routeBearing), source: "ROUTE" };
   return { deg: 0, source: "NONE" };
+}
+
+/** hexdb.io returns { flight, route: "SEA-FAI" }. Airports are resolved by the caller. */
+export function parseHexRoute(data) {
+  const route = String(data?.route || "");
+  const parts = route.split("-").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (parts.length < 2) return null;
+  return { callsign: String(data.flight || "").trim(), from: parts[0], to: parts[1] };
 }
 
 function usableFix(fix, now, maxAge, maxAcc) {
@@ -340,7 +356,7 @@ export function buildLabels({
   // Near the ground the geometric horizon is only a few km, and the tilted map shows far
   // more than that, so give labels a floor.
   const horizon = Math.max(horizonM(pos.altM), view === "map" ? 200000 : 60000);
-  const cone = view === "map" ? 180 : view === "cockpit" ? 58 : 64;
+  const cone = view === "map" ? 180 : view === "cockpit" ? 62 : 78;
   const out = [];
   const add = (partial) => pushLabel(out, pos, lookBearing, view, cone, { horizonM: horizon, ...partial });
 

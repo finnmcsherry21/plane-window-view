@@ -1,4 +1,4 @@
-const SHELL = "plane-window-shell-v3";
+const SHELL = "plane-window-shell-v4";
 const TILES = "plane-window-tiles-v2";
 const FILES = [
   "./",
@@ -55,6 +55,23 @@ async function trim(cache, max) {
   await Promise.all(keys.slice(0, keys.length - max).map((key) => cache.delete(key)));
 }
 
+async function networkFirst(request) {
+  const cache = await caches.open(SHELL);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const res = await fetch(request, { signal: ctrl.signal });
+    if (res.ok) cache.put(request, res.clone());
+    return res;
+  } catch {
+    const hit = await cache.match(request);
+    if (hit) return hit;
+    return fetch(request);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fromCacheOrNetwork(request) {
   const cache = await caches.open(SHELL);
   const hit = await cache.match(request);
@@ -85,7 +102,8 @@ self.addEventListener("fetch", (event) => {
       })());
       return;
     }
-    event.respondWith(fromCacheOrNetwork(request));
+    const fresh = /\/js\/(app|live|flight|geo|view|config)\.js$/.test(url.pathname) || url.pathname.endsWith("/css/app.css");
+    event.respondWith(fresh ? networkFirst(request) : fromCacheOrNetwork(request));
     return;
   }
   if (!isTile(url)) return;

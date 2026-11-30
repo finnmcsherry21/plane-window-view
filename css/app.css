@@ -206,7 +206,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
 #hud-hdg { color: var(--amber); font-size: 20px; letter-spacing: 0.04em; }
 #hud-route { color: var(--ink); font-size: 13px; }
 #views { display: flex; flex: 1; gap: 4px; }
-#views button { flex: 1; padding: 8px 4px; min-height: 40px; font-size: 13px; }
+#views button { flex: 1; padding: 8px 2px; min-height: 44px; font-size: 11px; }
 #views button[aria-pressed="true"] { background: var(--amber); color: #1a1206; border-color: transparent; }
 #more-btn, #recenter { flex: 0 0 auto; }
 

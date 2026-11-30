@@ -65,9 +65,9 @@
       </header>
       <footer id="bottom">
         <div id="views" role="group" aria-label="Window">
-          <button type="button" data-view="left" aria-pressed="false">Left</button>
+          <button type="button" data-view="left" aria-pressed="false">Left window</button>
           <button type="button" data-view="cockpit" aria-pressed="true">Forward</button>
-          <button type="button" data-view="right" aria-pressed="false">Right</button>
+          <button type="button" data-view="right" aria-pressed="false">Right window</button>
           <button type="button" data-view="map" aria-pressed="false">Map</button>
         </div>
         <button id="recenter" type="button" hidden>Recenter</button>
@@ -86,20 +86,12 @@
     </div>
 
     <div id="sheet" hidden>
-      <div class="sheet-card" role="dialog" aria-label="Heading and layers">
+      <div class="sheet-card" role="dialog" aria-label="Layers">
         <div class="sheet-head">
-          <h2>Heading &amp; layers</h2>
+          <h2>Layers</h2>
           <button id="sheet-close" type="button">Close</button>
         </div>
-        <p class="field">Heading <span id="sheet-hdg">000°</span></p>
-        <div class="row">
-          <button id="hdg-minus" type="button">−5°</button>
-          <button id="hdg-auto" type="button">Auto</button>
-          <button id="hdg-plus" type="button">+5°</button>
-        </div>
-        <p class="note">Auto uses ADS-B track, then GPS course, then the compass, then the bearing to your destination.</p>
-        <button id="compass-btn" type="button" class="ghost">Enable compass</button>
-        <p id="compass-note" class="note">On iPhone this asks for motion access. In a metal airplane the compass is often wrong.</p>
+        <p class="note">Left and right look 90° off the flight track. The track comes from ADS-B, then GPS course, then the origin-to-destination bearing.</p>
         <fieldset>
           <legend>Labels</legend>
           <label><input type="checkbox" data-layer="cities" checked> Cities</label>
