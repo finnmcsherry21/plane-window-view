@@ -70,9 +70,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   padding: 12px 0;
   font-size: 16px;
 }
-.row { display: flex; gap: 8px; align-items: center; }
-.row input { flex: 1; }
-#lookup-btn, .ghost, #open-btn, #hdg-auto, #hdg-minus, #hdg-plus, #more-btn, #recenter, #sheet-close, #views button {
+.ghost, #open-btn, #hdg-auto, #hdg-minus, #hdg-plus, #more-btn, #recenter, #sheet-close, #views button {
   border: 1px solid var(--line);
   background: transparent;
   border-radius: 999px;
@@ -88,6 +86,11 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   font-weight: 650;
 }
 #sheet-edit { width: 100%; margin-top: 8px; }
+#random-btn { width: 100%; margin-top: 8px; }
+#open-btn:disabled, #random-btn:disabled { opacity: 0.55; }
+#manual-route { margin-top: 18px; color: var(--dim); font-size: 13px; }
+#manual-route summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+#manual-route .field-wrap { margin-top: 6px; color: var(--ink); }
 .texty {
   display: block;
   width: 100%;
@@ -206,43 +209,14 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   font-size: 20px;
   letter-spacing: 0.04em;
 }
-.route-edit { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
-.route-edit .field-wrap { flex: 1; position: relative; }
-.route-edit input {
-  width: 100%;
+#hud-flight {
+  margin: 4px 0 0;
   font-family: var(--mono);
-  font-size: 16px;
-  letter-spacing: 0.06em;
-  text-align: center;
-  text-transform: uppercase;
-  padding: 6px 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink);
-}
-.route-edit .suggest { top: 100%; z-index: 30; }
-.time-edit { display: flex; gap: 8px; margin-top: 6px; }
-.time-edit label {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  color: var(--dim);
-  font-size: 11px;
+  font-size: 14px;
   letter-spacing: 0.04em;
-}
-.time-edit input {
-  width: 100%;
-  font-family: var(--mono);
-  font-size: 16px;
   color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  padding: 4px 0;
-  color-scheme: dark;
 }
+#hud-flight:empty { display: none; }
 #views { display: flex; flex: 1; gap: 4px; }
 #views button { flex: 1; padding: 8px 2px; min-height: 44px; font-size: 11px; }
 #views button[aria-pressed="true"] { background: var(--amber); color: #1a1206; border-color: transparent; }

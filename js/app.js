@@ -41,6 +41,7 @@ import {
   routeBearing,
 } from "./flight.js";
 import {
+  airlinersNear,
   liveByCallsign,
   liveByHex,
   loadLaunch,
@@ -171,7 +172,6 @@ function persist() {
     arr: state.schedule?.arr || null,
     schedDep: state.schedule?.schedDep || null,
     schedArr: state.schedule?.schedArr || null,
-    timesEdited: !!state.schedule?.edited,
   });
 }
 
@@ -195,23 +195,9 @@ function loadSaved() {
       arr: saved.arr || null,
       schedDep: saved.schedDep || null,
       schedArr: saved.schedArr || null,
-      edited: !!saved.timesEdited,
     };
   }
   return !!(state.origin || state.destination || state.flightNo);
-}
-
-function toLocalInput(iso) {
-  const d = new Date(iso || "");
-  if (!iso || Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fromLocalInput(value) {
-  if (!value) return null;
-  const t = new Date(value).getTime();
-  return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
 function clock(iso) {
@@ -224,20 +210,24 @@ function fillInputs() {
   const pairs = [
     ["origin-input", state.origin ? airportLabel(state.origin) : ""],
     ["dest-input", state.destination ? airportLabel(state.destination) : ""],
-    ["hud-origin", state.origin ? airportCode(state.origin) : ""],
-    ["hud-dest", state.destination ? airportCode(state.destination) : ""],
   ];
   for (const [id, value] of pairs) {
     const el = $(id);
     if (el && document.activeElement !== el) el.value = value;
   }
-  if (document.activeElement !== $("flight-input") && state.flightNo) $("flight-input").value = state.flightNo;
-  const dep = toLocalInput(state.schedule?.dep);
-  const eta = toLocalInput(state.schedule?.arr);
-  for (const [id, value] of [["dep-input", dep], ["hud-dep", dep], ["eta-input", eta], ["hud-eta", eta]]) {
-    const el = $(id);
-    if (el && document.activeElement !== el) el.value = value;
-  }
+  if (document.activeElement !== $("flight-input")) $("flight-input").value = state.flightNo;
+}
+
+/** One read-only line for the view: AS2321  SEA → SBP  dep 4:21 PM  ETA 6:33 PM. */
+function flightLine() {
+  const bits = [];
+  if (state.flightNo) bits.push(state.flightNo);
+  if (state.origin && state.destination) bits.push(`${airportCode(state.origin)} → ${airportCode(state.destination)}`);
+  const dep = clock(state.schedule?.dep || state.schedule?.schedDep);
+  const eta = clock(state.schedule?.arr || state.schedule?.schedArr);
+  if (dep) bits.push(`dep ${dep}`);
+  if (eta) bits.push(`ETA ${eta}`);
+  return bits.join("   ");
 }
 
 function currentPosition() {
@@ -661,12 +651,16 @@ function lockAircraft(ac, confirmed) {
   state.liveNote = `Tracking ${ac.callsign} via ${ac.source || "adsb.lol"}`;
 }
 
-async function onLookup() {
+function setBusy(on) {
+  for (const id of ["open-btn", "random-btn"]) $(id).disabled = on;
+}
+
+async function onLookup({ random = false } = {}) {
   const note = $("lookup-note");
   const flightNo = normFlight($("flight-input").value);
   if (!callsignCandidates(flightNo).length) {
-    note.textContent = "Enter a flight number, like AS 2321. Or tap Use GPS only.";
-    return;
+    note.textContent = "Enter the flight number from your boarding pass, like AS 2321.";
+    return false;
   }
   // Keep anything typed in From and To, in case the lookup finds nothing.
   await resolveField("origin", $("origin-input"));
@@ -683,11 +677,12 @@ async function onLookup() {
     lookupSchedule(scheduleQueries(flightNo)),
     lookupPublishedRoute(publishedCandidates(flightNo, candidates)),
   ]);
-  if (epoch !== routeEpoch) return;
-  const picked = pickSchedule(schedule.flights, Date.now(), freshGps());
+  if (epoch !== routeEpoch) return false;
+  // A random flight is somewhere else, so where the phone is says nothing about the leg.
+  const picked = pickSchedule(schedule.flights, Date.now(), random ? null : freshGps());
   state.ident = identOf(picked) || (changed ? null : state.ident);
   const live = await findLive(state.ident, flightNo, picked);
-  if (epoch !== routeEpoch) return;
+  if (epoch !== routeEpoch) return false;
   const ac = live.aircraft || null;
   if (ac) lockAircraft(ac, live.confirmed);
   const { chosen, rejected } = decideRoute(ac, picked, picked ? [] : published.routes, !ac || live.confirmed);
@@ -702,10 +697,70 @@ async function onLookup() {
   else if (picked && !picked.departed) liveText = "Not airborne yet. Live tracking starts after takeoff.";
   else liveText = "Not seen on ADS-B right now.";
   const rejectText = rejected.length ? ` Rejected ${rejected.slice(0, 2).join("; ")}.` : "";
+  if (!pair && !ac) {
+    // Nothing to show yet. Stay here so the number can be checked or the airports typed.
+    const failed = schedule.notes.some((n) => !/no flights/.test(n));
+    note.textContent = failed
+      ? `Couldn't reach the flight lookup. Check the connection, or set the airports below.`
+      : `No flight ${flightNo} found today. Check the number on your boarding pass, or set the airports below.`;
+    $("manual-route").open = true;
+    persist();
+    return false;
+  }
   note.textContent = `${liveText} ${routeSentence(chosen, pair)}${rejectText}`;
-  if (!ac) state.liveNote = pair ? `${flightNo} · GPS + ${pair}` : `${flightNo} · GPS only`;
+  if (!ac) state.liveNote = pair ? `GPS + ${pair}` : "GPS only";
   persist();
   showStage();
+  return true;
+}
+
+// Busy airspace, so a random pick almost always finds airliners at cruise.
+const HUBS = [
+  [41.98, -87.9], [33.64, -84.43], [32.9, -97.04], [39.86, -104.67], [33.94, -118.41],
+  [40.64, -73.78], [47.45, -122.31], [37.62, -122.38], [25.79, -80.29], [43.68, -79.63],
+  [51.47, -0.45], [50.03, 8.56], [52.31, 4.76], [49.01, 2.55], [40.47, -3.56],
+  [25.25, 55.36], [1.36, 103.99], [35.55, 139.78], [22.31, 113.91], [-33.94, 151.18],
+  [-23.43, -46.47], [19.44, -99.07], [28.56, 77.1], [41.26, 28.74],
+];
+
+/**
+ * Pick an airliner that is in the air right now and open the view on it. The number
+ * goes through the same lookup as a boarding pass, so the route and times are real.
+ */
+async function onRandom() {
+  const note = $("lookup-note");
+  setBusy(true);
+  note.textContent = "Finding a flight in the air…";
+  try {
+    const hubs = [...HUBS].sort(() => Math.random() - 0.5).slice(0, 3);
+    for (const [lat, lon] of hubs) {
+      let list;
+      try {
+        list = await airlinersNear(lat, lon);
+      } catch (err) {
+        note.textContent = `Random flight needs the live feed (${err?.message || "unavailable"}).`;
+        return;
+      }
+      list.sort(() => Math.random() - 0.5);
+      for (const ac of list.slice(0, 4)) {
+        const queries = scheduleQueries(ac.callsign).filter((q) => q !== ac.callsign);
+        if (!queries.length) continue;
+        const { flights } = await lookupSchedule(queries.slice(0, 2));
+        const match = flights.find((f) => f.live && (f.hex === ac.hex || f.callsign === ac.callsign));
+        if (!match?.iata) continue;
+        $("flight-input").value = match.iata;
+        state.origin = null;
+        state.destination = null;
+        state.routeSource = "";
+        $("origin-input").value = "";
+        $("dest-input").value = "";
+        if (await onLookup({ random: true })) return;
+      }
+    }
+    note.textContent = "Couldn't find a flight to follow right now. Try again.";
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function reconcileRoute(ac) {
@@ -749,7 +804,7 @@ async function refreshLive() {
         routeChecked = true;
         if (!trusted) await reconcileRoute(live.aircraft);
       }
-      if (state.origin && state.destination && state.schedule && !state.schedule.edited && !state.schedule.arr) {
+      if (state.origin && state.destination && state.schedule && !state.schedule.arr) {
         const guessed = inferTimes(state.origin, state.destination, live.aircraft);
         if (guessed) state.schedule.arr = guessed.eta;
       }
@@ -786,7 +841,7 @@ async function refreshSchedule() {
   state.ident = identOf(picked);
   if (!same) {
     setRoute(origin, destination, scheduleFrom(picked, origin, destination, state.mine), "flightradar24");
-  } else if (!state.schedule?.edited) {
+  } else {
     state.schedule = scheduleFrom(picked, origin, destination, state.mine);
     if (state.routeSource !== "manual") state.routeSource = "flightradar24";
   }
@@ -831,6 +886,7 @@ function renderHud(pos, heading) {
   $("hud-alt").textContent = [alt + est, spd, src].filter(Boolean).join("  ·  ");
   const hdgName = { GPS: "GPS track", ADSB: "ADS-B track", MANUAL: "manual", ROUTE: "route", NONE: "no track yet" }[heading.source] || heading.source;
   $("hud-hdg").textContent = `${formatHdg(heading.deg)}  ${hdgName}`;
+  $("hud-flight").textContent = flightLine();
   const extra = [];
   if (pos && state.origin && state.destination) {
     const prog = routeProgress(state.origin, state.destination, pos);
@@ -840,7 +896,9 @@ function renderHud(pos, heading) {
   if (state.launch?.name && state.layers.launches && when !== "passed") {
     extra.push(`Next launch  ${state.launch.name}${when ? "  ·  " + when : ""}${state.launch.stale ? "  ·  saved" : ""}`);
   }
-  if (state.gpsNote) extra.push(state.gpsNote);
+  // Riding along on the live aircraft (a random flight, or following from the ground),
+  // the phone's GPS does not matter.
+  if (state.gpsNote && pos?.source !== "ADSB") extra.push(state.gpsNote);
   if (state.liveNote) extra.push(state.liveNote);
   if (navigator.onLine === false) extra.push("Offline — saved charts and places");
   $("hud-extra").textContent = extra.join("   ·   ");
@@ -937,7 +995,12 @@ async function openFromForm(event) {
   // A flight number that has not been looked up yet is looked up now, so the route and
   // times are saved on the phone before the network goes away.
   if (typed && (typed !== state.flightNo || !state.origin || !state.destination)) {
-    await onLookup();
+    setBusy(true);
+    try {
+      await onLookup();
+    } finally {
+      setBusy(false);
+    }
     return;
   }
   await resolveField("origin", $("origin-input"));
@@ -967,10 +1030,8 @@ async function init() {
   state.launchSites = await padsPromise;
   bindAirport($("origin-input"), $("origin-list"), "origin");
   bindAirport($("dest-input"), $("dest-list"), "destination");
-  bindAirport($("hud-origin"), $("hud-origin-list"), "origin");
-  bindAirport($("hud-dest"), $("hud-dest-list"), "destination");
   $("flight-form").addEventListener("submit", openFromForm);
-  $("lookup-btn").addEventListener("click", onLookup);
+  $("random-btn").addEventListener("click", onRandom);
   $("skip-btn").addEventListener("click", () => {
     state.liveNote = state.origin && state.destination
       ? `GPS + ${airportCode(state.origin)} → ${airportCode(state.destination)}`
@@ -978,19 +1039,6 @@ async function init() {
     persist();
     showStage();
   });
-  for (const [id, which] of [["dep-input", "dep"], ["hud-dep", "dep"], ["eta-input", "arr"], ["hud-eta", "arr"]]) {
-    $(id).addEventListener("change", () => {
-      const iso = fromLocalInput($(id).value);
-      if (!state.schedule) {
-        if (!state.origin || !state.destination) return;
-        state.schedule = { dep: null, arr: null };
-      }
-      state.schedule[which] = iso;
-      state.schedule.edited = true;
-      fillInputs();
-      persist();
-    });
-  }
   $("more-btn").addEventListener("click", openSheet);
   $("sheet-close").addEventListener("click", closeSheet);
   $("sheet").addEventListener("click", (event) => { if (event.target === $("sheet")) closeSheet(); });

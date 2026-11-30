@@ -24,29 +24,27 @@
         <h1>Plane Window</h1>
         <p class="lede">A synthetic view out the glass, from the phone in your hand. Enter the flight number from your boarding pass before you lose Wi-Fi. GPS does the rest.</p>
         <form id="flight-form" autocomplete="off">
-          <label class="field" for="flight-input">Flight number <span>optional</span></label>
-          <div class="row">
-            <input id="flight-input" name="flight" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="UA 234" enterkeyhint="search">
-            <button id="lookup-btn" type="button">Look up</button>
-          </div>
+          <label class="field" for="flight-input">Flight number</label>
+          <input id="flight-input" name="flight" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="AS 2321" enterkeyhint="go">
           <p id="lookup-note" class="note" role="status"></p>
 
-          <div class="field-wrap">
-            <label class="field" for="origin-input">From</label>
-            <input id="origin-input" name="origin" autocapitalize="characters" spellcheck="false" placeholder="City, SEA, or KSEA" aria-autocomplete="list" aria-controls="origin-list">
-            <div id="origin-list" class="suggest" role="listbox" hidden></div>
-          </div>
-          <div class="field-wrap">
-            <label class="field" for="dest-input">To</label>
-            <input id="dest-input" name="destination" autocapitalize="characters" spellcheck="false" placeholder="City, SFO, or KSFO" aria-autocomplete="list" aria-controls="dest-list">
-            <div id="dest-list" class="suggest" role="listbox" hidden></div>
-          </div>
-          <div class="time-edit">
-            <label>Dep <input id="dep-input" type="datetime-local"></label>
-            <label>ETA <input id="eta-input" type="datetime-local"></label>
-          </div>
-
           <button id="open-btn" type="submit">Show the view</button>
+          <button id="random-btn" type="button" class="ghost">Random flight</button>
+
+          <details id="manual-route">
+            <summary>Flight not found? Set the airports yourself</summary>
+            <div class="field-wrap">
+              <label class="field" for="origin-input">From</label>
+              <input id="origin-input" name="origin" autocapitalize="characters" spellcheck="false" placeholder="City, SEA, or KSEA" aria-autocomplete="list" aria-controls="origin-list">
+              <div id="origin-list" class="suggest" role="listbox" hidden></div>
+            </div>
+            <div class="field-wrap">
+              <label class="field" for="dest-input">To</label>
+              <input id="dest-input" name="destination" autocapitalize="characters" spellcheck="false" placeholder="City, SFO, or KSFO" aria-autocomplete="list" aria-controls="dest-list">
+              <div id="dest-list" class="suggest" role="listbox" hidden></div>
+            </div>
+          </details>
+
           <button id="skip-btn" type="button" class="texty">Use GPS only</button>
         </form>
       </div>
@@ -62,21 +60,7 @@
       <header id="top">
         <p id="hud-alt"></p>
         <button id="hud-hdg" type="button"></button>
-        <div class="route-edit">
-          <div class="field-wrap">
-            <input id="hud-origin" aria-label="From" placeholder="From" autocapitalize="characters" spellcheck="false" autocomplete="off">
-            <div id="hud-origin-list" class="suggest" role="listbox" hidden></div>
-          </div>
-          <span aria-hidden="true">→</span>
-          <div class="field-wrap">
-            <input id="hud-dest" aria-label="To" placeholder="To" autocapitalize="characters" spellcheck="false" autocomplete="off">
-            <div id="hud-dest-list" class="suggest" role="listbox" hidden></div>
-          </div>
-        </div>
-        <div class="time-edit">
-          <label>Dep <input id="hud-dep" type="datetime-local"></label>
-          <label>ETA <input id="hud-eta" type="datetime-local"></label>
-        </div>
+        <p id="hud-flight"></p>
         <p id="hud-extra"></p>
       </header>
       <footer id="bottom">

@@ -112,6 +112,14 @@ export async function liveByCallsign(callsign) {
   return hit;
 }
 
+/** Airline flights at cruise within 250 nm of a point, for picking a random flight. */
+export async function airlinersNear(lat, lon) {
+  const url = `https://api.adsb.lol/v2/lat/${lat.toFixed(2)}/lon/${lon.toFixed(2)}/dist/250`;
+  const data = await liveJson(url);
+  return (data ? parseAircraft(data) : []).filter((a) => !a.onGround
+    && /^[A-Z]{3}\d{1,4}[A-Z]?$/.test(a.callsign) && (a.altFt || 0) > 25000 && (a.speedMps || 0) > 180);
+}
+
 /** Live position for one transponder address (the hex FlightRadar24 reports). */
 export async function liveByHex(hex) {
   const want = String(hex || "").toLowerCase();
