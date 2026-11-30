@@ -67,7 +67,6 @@ export async function lookupPublishedRoute(candidates) {
 
 export const CALLSIGN_URLS = [
   (cs) => `https://api.adsb.lol/v2/callsign/${encodeURIComponent(cs)}`,
-  (cs) => `https://opendata.adsb.fi/api/v2/callsign/${encodeURIComponent(cs)}`,
 ];
 
 let directBlocked = false;

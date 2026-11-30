@@ -9,7 +9,7 @@ Live: https://finnmcsherry21.github.io/plane-window-view/
 Load the page once while you still have decent Wi-Fi, ideally before you board. The first visit downloads the map library (about 1 MB before compression) and the airport list. After that, a service worker keeps the app, the atlas, and map tiles you have already seen.
 
 1. Allow location. Altitude comes from the GPS fix. If the phone has no altitude, the view uses 35,000 ft and marks it **EST**.
-2. Optional: enter a flight number (`AS 123` or `ASA123`) and tap **Look up**. The page tries [adsbdb](https://api.adsbdb.com/) (IATA and ICAO forms), then [hexdb](https://hexdb.io/). Both allow browser requests. The status line names which source answered. Live position, when the aircraft is airborne, comes from adsb.lol then adsb.fi through the small proxy below. If that fails, your GPS and the origin–destination great circle are used anyway.
+2. Optional: enter a flight number (`AS 123` or `ASA123`) and tap **Look up**. The page tries [adsbdb](https://api.adsbdb.com/) (IATA and ICAO forms), then [hexdb](https://hexdb.io/). Both allow browser requests. The status line names which source answered. Live position, when the aircraft is airborne, comes from adsb.lol through the small proxy below. adsb.fi answers 403 through that proxy, so it is not called. If that fails, your GPS and the origin–destination great circle are used anyway.
 3. **Find my plane** uses your GPS and the nearest aircraft at cruise altitude. A phone that reports no altitude still matches. It asks you to confirm. If no live feed answers, the view keeps using GPS plus the airports you entered.
 4. **Show the view.** The last flight is remembered on the phone.
 
@@ -25,7 +25,7 @@ Labels are limited to what is over the horizon at your altitude, then to what si
 | --- | --- | --- |
 | Imagery and terrain | [Esri World Imagery](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9) satellite tiles, [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Terrarium elevation), and place and water names from the [OpenFreeMap](https://openfreemap.org/) vector style | Without OpenFreeMap the imagery stays and the app's own atlas labels remain. Without imagery a flat horizon remains |
 | Route lookup | [adsbdb](https://api.adsbdb.com/) callsign API | Type the airports yourself |
-| Your flight, live | [adsb.lol](https://adsb.lol/) `/v2/callsign/…`, then [adsb.fi](https://adsb.fi/) open data, through your proxy | The setup screen says the live position needs a proxy, and GPS is used |
+| Your flight, live | [adsb.lol](https://adsb.lol/) `/v2/callsign/…` through the proxy. adsb.fi returns 403 from the proxy, so it is not used | The setup screen names the failure, and GPS plus the route are used |
 | Nearby aircraft | adsb.lol `/v2/lat/…` through your proxy | The line says the feed is unavailable. airplanes.live answers 403 unless you are a feeder, and OpenSky only allows its own site, so neither is called |
 | Satellites | [CelesTrak](https://celestrak.org/) TLEs and [satellite.js](https://github.com/shashwatak/satellite-js) | Saved elements are reused for 12 hours. ISS and bright visual satellites load first; Starlink follows in the background |
 | Next launch | [Launch Library 2](https://thespacedevs.com/) | A saved launch is shown. Launch sites themselves are bundled |
