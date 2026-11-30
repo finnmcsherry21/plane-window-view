@@ -1,4 +1,4 @@
-const SHELL = "plane-window-shell-v4";
+const SHELL = "plane-window-shell-v5";
 const TILES = "plane-window-tiles-v2";
 const FILES = [
   "./",

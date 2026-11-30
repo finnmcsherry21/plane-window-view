@@ -60,7 +60,17 @@
       <header id="top">
         <p id="hud-alt"></p>
         <button id="hud-hdg" type="button"></button>
-        <button id="hud-route" type="button"></button>
+        <div class="route-edit">
+          <div class="field-wrap">
+            <input id="hud-origin" aria-label="From" placeholder="From" autocapitalize="characters" spellcheck="false" autocomplete="off">
+            <div id="hud-origin-list" class="suggest" role="listbox" hidden></div>
+          </div>
+          <span aria-hidden="true">→</span>
+          <div class="field-wrap">
+            <input id="hud-dest" aria-label="To" placeholder="To" autocapitalize="characters" spellcheck="false" autocomplete="off">
+            <div id="hud-dest-list" class="suggest" role="listbox" hidden></div>
+          </div>
+        </div>
         <p id="hud-extra"></p>
       </header>
       <footer id="bottom">

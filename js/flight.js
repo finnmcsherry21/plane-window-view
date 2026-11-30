@@ -4,6 +4,7 @@ import {
   DEFAULT_ALT_M,
   alongTrackM,
   bearingDeg,
+  crossTrackM,
   formatFt,
   formatNm,
   greatCircle,
@@ -109,7 +110,7 @@ export function operatingCallsigns(candidates) {
   const push = (s) => { if (s && !out.includes(s)) out.push(s); };
   for (const c of candidates) push(c);
   for (const c of candidates) {
-    const num = c.match(/^(?:AS|ASA|QXE|SKW)(\d{2,5})$/);
+    const num = c.match(/^(?:AS|ASA|QX|QXE|SKW)(\d{2,5})$/);
     if (!num) continue;
     for (const op of ["QXE", "SKW", "ASA"]) push(op + num[1]);
   }
@@ -122,9 +123,9 @@ export function operatingCallsigns(candidates) {
  */
 export function knownFlight(input) {
   const raw = String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const num = raw.match(/(?:AS|ASA|QXE|SKW)?(\d{3,5})$/);
+  const num = raw.match(/^(?:AS|ASA|QX|QXE|SKW)?(\d{3,5})$/);
   if (!num || num[1] !== "2321") return null;
-  if (raw && !/^(AS|ASA|QXE|SKW)/.test(raw) && raw !== "2321") return null;
+  if (raw && !/^(?:AS|ASA|QX|QXE|SKW)/.test(raw) && raw !== "2321") return null;
   return {
     iata: "AS2321",
     originCode: "SEA",
@@ -133,6 +134,86 @@ export function knownFlight(input) {
     arr: "2026-11-30T02:36:00Z",
     callsigns: ["QXE2321", "SKW2321", "ASA2321"],
   };
+}
+
+const NM = 1852;
+
+/**
+ * A published city pair is only usable when the live aircraft is actually on it.
+ * Reject paths more than 100 nm off, or whose direction disagrees with the track.
+ */
+export function routeAgrees(origin, destination, aircraft) {
+  if (!origin || !destination || !aircraft || !Number.isFinite(aircraft.lat)) {
+    return { ok: false, reason: "no live fix to check" };
+  }
+  const cross = Math.abs(crossTrackM(origin, destination, aircraft));
+  const along = alongTrackM(origin, destination, aircraft);
+  const total = haversineM(origin, destination);
+  if (cross > 100 * NM) return { ok: false, reason: `${Math.round(cross / NM)} nm off the path` };
+  if (along < -80 * NM || along > total + 80 * NM) return { ok: false, reason: "not between those airports" };
+  if (Number.isFinite(aircraft.track)) {
+    const remain = haversineM(aircraft, destination);
+    if (remain > 40 * NM) {
+      const ahead = bearingDeg(aircraft, destination);
+      const diff = Math.abs(norm180(ahead - aircraft.track));
+      if (diff > 50) return { ok: false, reason: `track ${Math.round(aircraft.track)}° is not toward ${destination.iata || "destination"}` };
+    }
+  }
+  return { ok: true, crossM: cross };
+}
+
+/**
+ * Guess a city pair from where the aircraft is and which way it is pointing.
+ * Cruise altitude prefers a city a few hundred miles ahead over the nearest field.
+ */
+export function inferRoute(list, aircraft) {
+  if (!list || !aircraft || !Number.isFinite(aircraft.lat) || !Number.isFinite(aircraft.lon) || !Number.isFinite(aircraft.track)) {
+    return null;
+  }
+  const cruise = (aircraft.altM || 0) > 6000;
+  const minM = 40 * NM;
+  const maxM = (cruise ? 1800 : 700) * NM;
+  const cone = 24;
+  const ahead = [];
+  const behind = [];
+  for (const ap of list) {
+    if (!ap?.iata || ap.iata.length !== 3) continue;
+    const dist = haversineM(aircraft, ap);
+    if (dist < minM || dist > maxM) continue;
+    const brg = bearingDeg(aircraft, ap);
+    const toTrack = Math.abs(norm180(brg - aircraft.track));
+    const toBack = Math.abs(norm180(brg - normDeg(aircraft.track + 180)));
+    const penalty = fieldPenalty(ap);
+    if (toTrack <= cone) ahead.push({ ap, dist, diff: toTrack, penalty });
+    else if (toBack <= cone) behind.push({ ap, dist, diff: toBack, penalty });
+  }
+  const rank = (rows, role) => {
+    rows.sort((a, b) => inferScore(a, role, cruise) - inferScore(b, role, cruise));
+    return rows[0]?.ap || null;
+  };
+  const origin = rank(behind, "origin");
+  const destination = rank(ahead, "dest");
+  if (!origin && !destination) return null;
+  return { origin, destination };
+}
+
+function fieldPenalty(ap) {
+  const name = `${ap.name} ${ap.city}`.toUpperCase();
+  if (/NAVAL|AIR FORCE|AIR BASE|\bAFB\b|ARMY|MARINE|SPACE FORCE|SEAPLANE|AIRSTRIP|\bISLAND\b|\bSPB\b/.test(name)) return 30;
+  if (/INTL|INTERNATIONAL/.test(name)) return -1.5;
+  return 0;
+}
+
+function inferScore(row, role, cruise) {
+  const align = Math.max(0, row.diff + (row.penalty || 0));
+  let score = align * 18 * NM;
+  const nm = row.dist / NM;
+  if (role === "dest" && cruise) {
+    if (nm < 200) score += (200 - nm) * 6 * NM;
+    else if (nm > 1200) score += (nm - 1200) * 2 * NM;
+    score += row.dist * 0.015;
+  } else score += row.dist * 0.2;
+  return score;
 }
 
 /** Fraction 0–1 along a scheduled flight, plus a descent near arrival. */

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_ALT_M,
+  bearingDeg,
   greatCircle,
   haversineM,
   horizonM,
@@ -17,8 +18,10 @@ import {
   callsignCandidates,
   findAirport,
   icaoFirst,
+  inferRoute,
   knownFlight,
   operatingCallsigns,
+  routeAgrees,
   schedulePoint,
   matchOwnShip,
   parseAdsbdb,
@@ -86,13 +89,20 @@ test("Cascades labels respect the horizon and the forward cone", () => {
 });
 
 test("AS 2321 is the Horizon flight SEA to SBP, not the adsbdb city pair", () => {
+  for (const typed of ["AS 2321", "ASA2321", "QXE2321", "QX 2321", "QX2321", "SKW2321"]) {
+    const booked = knownFlight(typed);
+    assert.equal(booked?.originCode, "SEA", typed);
+    assert.equal(booked?.destinationCode, "SBP", typed);
+  }
+  assert.equal(knownFlight("QXE999"), null);
   const booked = knownFlight("AS 2321");
-  assert.equal(booked.originCode, "SEA");
-  assert.equal(booked.destinationCode, "SBP");
   assert.ok(booked.callsigns.includes("QXE2321"));
-  const calls = operatingCallsigns(icaoFirst(callsignCandidates("AS 2321")));
-  assert.ok(calls.includes("QXE2321"));
+  const calls = operatingCallsigns(icaoFirst(callsignCandidates("QX 2321")));
+  assert.ok(calls.includes("QXE2321"), calls.join(","));
   assert.ok(calls.includes("ASA2321"));
+  const asCalls = operatingCallsigns(icaoFirst(callsignCandidates("AS 2321")));
+  assert.ok(asCalls.includes("QXE2321"));
+  assert.ok(asCalls.includes("ASA2321"));
   const mid = schedulePoint(
     { lat: 47.45, lon: -122.31 },
     { lat: 35.24, lon: -120.64 },
@@ -102,6 +112,26 @@ test("AS 2321 is the Horizon flight SEA to SBP, not the adsbdb city pair", () =>
   );
   assert.ok(mid.fraction > 0.3 && mid.fraction < 0.5, mid.fraction);
   assert.ok(mid.lat < 47 && mid.lat > 40);
+});
+
+test("a live track rejects a city pair the aircraft is not flying", () => {
+  const sea = findAirport(airports, "SEA");
+  const sbp = findAirport(airports, "SBP");
+  const lax = findAirport(airports, "LAX");
+  const pdx = findAirport(airports, "PDX");
+  const horizon = { lat: 43.5527, lon: -121.473, altM: 10660, track: 170.6 };
+  const south = routeAgrees(sea, sbp, horizon);
+  assert.equal(south.ok, true, south.reason);
+  assert.equal(routeAgrees(lax, sea, horizon).ok, false);
+  assert.equal(routeAgrees(lax, pdx, horizon).ok, false);
+  assert.equal(routeAgrees(sea, sbp, { ...horizon, track: 350 }).ok, false);
+  const mid = interpolate(lax, sea, 0.5);
+  const onLaxSea = { ...mid, altM: 10000, track: bearingDeg(mid, sea) };
+  assert.equal(routeAgrees(lax, sea, onLaxSea).ok, true);
+  const guessed = inferRoute(airports, horizon);
+  assert.equal(guessed?.origin?.iata, "SEA");
+  assert.ok(guessed.destination.lat < horizon.lat);
+  assert.ok(!/NAVAL|AIR FORCE/i.test(guessed.destination.name), guessed.destination.iata);
 });
 
 test("flight numbers become ADS-B callsigns", () => {

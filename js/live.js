@@ -39,30 +39,33 @@ export async function lookupRoute(callsign) {
 }
 
 /**
- * Published route, browser-direct only. adsbdb and hexdb both send
- * Access-Control-Allow-Origin: *. adsb.lol does not, so it is not called here.
+ * Every published route for these callsigns. adsbdb and hexdb both send
+ * Access-Control-Allow-Origin: *. The caller must check each pair against the live aircraft.
  */
 export async function lookupPublishedRoute(candidates) {
+  const routes = [];
   const notes = [];
   for (const cs of candidates) {
     try {
       const route = await lookupRoute(cs);
-      if (route) return { route, source: "adsbdb", notes };
-      notes.push(`adsbdb ${cs}: no route`);
+      if (route) routes.push({ ...route, source: "adsbdb", queried: cs });
+      else notes.push(`adsbdb ${cs}: no route`);
     } catch (err) {
       notes.push(`adsbdb ${cs}: ${err?.message || "failed"}`);
     }
   }
-  for (const cs of candidates) {
-    try {
-      const result = await fetchWithTimeout(`https://hexdb.io/api/v1/route/iata/${encodeURIComponent(cs)}`, 8000, "json");
-      if (result?.data?.route) return { hexdb: result.data, source: "hexdb", notes };
-      notes.push(`hexdb ${cs}: no route`);
-    } catch (err) {
-      notes.push(`hexdb ${cs}: ${err?.message || "failed"}`);
+  if (!routes.length) {
+    for (const cs of candidates.slice(0, 2)) {
+      try {
+        const result = await fetchWithTimeout(`https://hexdb.io/api/v1/route/iata/${encodeURIComponent(cs)}`, 8000, "json");
+        if (result?.data?.route) routes.push({ hexdb: result.data, source: "hexdb", queried: cs });
+        else notes.push(`hexdb ${cs}: no route`);
+      } catch (err) {
+        notes.push(`hexdb ${cs}: ${err?.message || "failed"}`);
+      }
     }
   }
-  return { route: null, source: null, notes };
+  return { routes, notes };
 }
 
 export const CALLSIGN_URLS = [
