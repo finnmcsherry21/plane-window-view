@@ -19,6 +19,9 @@ import {
   buildLabels,
   callsignCandidates,
   icaoFirst,
+  knownFlight,
+  operatingCallsigns,
+  schedulePoint,
   closestVertex,
   findAirport,
   parseHexRoute,
@@ -104,6 +107,33 @@ function readSim() {
     hdg: Number.isFinite(hdg) ? hdg : 0,
     speed: Number.isFinite(spd) ? spd : 0,
     t0: performance.now(),
+  };
+}
+
+function applySchedule() {
+  const s = state.schedule;
+  if (!s) return;
+  if (state.own && state.aircraftAt && Date.now() - state.aircraftAt < 50000) {
+    if (state.gps?.scheduled) state.gps = null;
+    return;
+  }
+  if (state.gps && !state.gps.scheduled && Date.now() - state.gps.time < 20000) return;
+  const now = Date.now();
+  const dep = Date.parse(s.dep);
+  const arr = Date.parse(s.arr);
+  if (now < dep - 20 * 60 * 1000 || now > arr + 40 * 60 * 1000) return;
+  const point = schedulePoint(s.origin, s.destination, s.dep, s.arr, now);
+  if (!point) return;
+  state.gps = {
+    lat: point.lat,
+    lon: point.lon,
+    altM: point.altM,
+    accuracyM: 8000,
+    speedMps: 230,
+    course: point.course,
+    courseLocked: true,
+    time: now,
+    scheduled: true,
   };
 }
 
@@ -360,82 +390,122 @@ async function resolveField(which, input) {
   return found;
 }
 
+function applyKnownRoute(flight) {
+  const origin = findAirport(airports, flight.originCode);
+  const destination = findAirport(airports, flight.destinationCode);
+  if (!origin || !destination) return false;
+  state.origin = origin;
+  state.destination = destination;
+  state.callsign = flight.iata;
+  state.schedule = { origin, destination, dep: flight.dep, arr: flight.arr };
+  return true;
+}
+
 async function onLookup() {
   const note = $("lookup-note");
-  const candidates = icaoFirst(callsignCandidates($("flight-input").value));
+  const typed = $("flight-input").value;
+  const candidates = operatingCallsigns(icaoFirst(callsignCandidates(typed)));
   if (!candidates.length) {
-    note.textContent = "Enter a flight number, like AS 123 or ASA123.";
+    note.textContent = "Enter a flight number, like AS 2321. Or tap Use GPS only.";
     return;
   }
-  note.textContent = `Looking up ${candidates.join(" / ")}…`;
+  note.textContent = `Looking up ${candidates.slice(0, 4).join(" / ")}…`;
   state.own = null;
-  const published = await lookupPublishedRoute(candidates);
+  const booked = knownFlight(typed) || knownFlight(candidates[0]);
   let routeText = "";
-  if (published.route) {
-    const route = published.route;
-    state.callsign = route.callsign || candidates[0];
-    state.origin = route.origin;
-    state.destination = route.destination;
-    routeText = `${route.airline || state.callsign}: ${airportCode(route.origin)} → ${airportCode(route.destination)} (adsbdb)`;
-  } else if (published.hexdb) {
-    const parsed = parseHexRoute(published.hexdb);
-    const origin = parsed && findAirport(airports, parsed.from);
-    const destination = parsed && findAirport(airports, parsed.to);
-    if (origin && destination) {
-      state.callsign = parsed.callsign || candidates[0];
-      state.origin = origin;
-      state.destination = destination;
-      routeText = `${state.callsign}: ${airportCode(origin)} → ${airportCode(destination)} (hexdb, may be old)`;
+  if (booked && applyKnownRoute(booked)) {
+    routeText = `AS 2321 is SEA → SBP (4:20 PM–6:36 PM PT). adsbdb lists a different city pair, so that one was not used`;
+    candidates.splice(0, candidates.length, ...booked.callsigns);
+  } else {
+    const published = await lookupPublishedRoute(candidates);
+    if (published.route) {
+      const route = published.route;
+      state.callsign = route.callsign || candidates[0];
+      state.origin = route.origin;
+      state.destination = route.destination;
+      state.schedule = null;
+      routeText = `${route.airline || state.callsign}: ${airportCode(route.origin)} → ${airportCode(route.destination)} (adsbdb)`;
+    } else if (published.hexdb) {
+      const parsed = parseHexRoute(published.hexdb);
+      const origin = parsed && findAirport(airports, parsed.from);
+      const destination = parsed && findAirport(airports, parsed.to);
+      if (origin && destination) {
+        state.callsign = parsed.callsign || candidates[0];
+        state.origin = origin;
+        state.destination = destination;
+        state.schedule = null;
+        routeText = `${state.callsign}: ${airportCode(origin)} → ${airportCode(destination)} (hexdb, may be old)`;
+      }
     }
   }
-  if (!routeText) state.callsign = candidates[0];
+  if (!state.callsign) state.callsign = candidates[0];
   fillInputs();
-  note.textContent = `${routeText || "No published route on adsbdb or hexdb."} Checking live ADS-B…`;
   const live = await trackFlight(candidates);
-  if (routeText && live.aircraft && state.origin && state.destination && offRouteM(state.origin, state.destination, live.aircraft) > 250000) {
-    routeText = `${state.callsign}: published route doesn't match where the aircraft is, so it was cleared`;
-    state.origin = null;
-    state.destination = null;
-    fillInputs();
-  }
-  const gpsText = state.origin && state.destination
-    ? `Your GPS stays on the ${airportCode(state.origin)} → ${airportCode(state.destination)} track.`
-    : "Enter the airports and your GPS will follow that great circle.";
+  const pair = state.origin && state.destination ? `${airportCode(state.origin)} → ${airportCode(state.destination)}` : "";
+  const gpsText = pair
+    ? `View is starting on your GPS along ${pair}.`
+    : "View is starting on your GPS.";
   const liveText = live.aircraft
     ? `Live via ${live.source}: ${live.aircraft.callsign} at ${formatAltM(live.aircraft.altM)}${live.aircraft.track != null ? `, track ${formatHdg(live.aircraft.track)}` : ""}.`
-    : live.needsProxy
-      ? `Live ADS-B failed (${live.detail || "proxy"}). ${gpsText}`
-      : live.error
-        ? `Live ADS-B failed. ${gpsText}`
-        : `Not seen on ADS-B right now. ${gpsText}`;
+    : `${live.detail ? live.detail + ". " : "Not seen on the callsign feed. "}${gpsText}`;
   note.textContent = `${routeText ? routeText + ". " : "No published route. "}${liveText}`;
-  state.liveNote = live.aircraft ? `Tracking ${live.aircraft.callsign} via ${live.source}` : (routeText ? "GPS + route" : live.detail || "No live traffic");
+  state.liveNote = live.aircraft
+    ? `Tracking ${live.aircraft.callsign} via ${live.source}`
+    : (pair ? `GPS + ${pair}` : "GPS only");
   persist();
   state.routeLines = null;
+  showStage();
 }
 
 /**
  * Look up a live ADS-B position for the first callsign that is airborne, and lock onto
  * it as your aircraft. Returns { aircraft } or { needsProxy } / { error } / {}.
  */
+function lockAircraft(ac, source) {
+  ac.source = source || ac.source || "adsb.lol";
+  state.aircraft = [ac, ...state.aircraft.filter((a) => a.hex !== ac.hex)];
+  state.aircraftAt = Date.now();
+  state.own = { hex: ac.hex, callsign: ac.callsign };
+  state.callsign = ac.callsign;
+  state.liveNote = `Tracking ${ac.callsign} via ${ac.source}`;
+}
+
 async function trackFlight(callsigns) {
+  let detail = "";
   for (const cs of callsigns) {
     try {
       const ac = await liveByCallsign(cs);
       if (!ac) continue;
-      state.aircraft = [ac, ...state.aircraft.filter((a) => a.hex !== ac.hex)];
-      state.aircraftAt = Date.now();
-      state.own = { hex: ac.hex, callsign: ac.callsign };
-      state.callsign = ac.callsign;
-      state.liveNote = `Tracking ${ac.callsign} via ${ac.source || "adsb.lol"}`;
-      return { aircraft: ac, source: ac.source || "adsb.lol" };
+      lockAircraft(ac, ac.source || "adsb.lol");
+      return { aircraft: ac, source: ac.source };
     } catch (err) {
-      state.liveNote = err?.message || "Live feed unavailable";
-      return err?.needsProxy ? { needsProxy: true, detail: err.message } : { error: true, detail: err?.message };
+      detail = err?.message || "live feed unavailable";
     }
   }
-  state.liveNote = callsigns.length ? `${callsigns[0]} not airborne` : "";
-  return {};
+  applySchedule();
+  const { pos } = currentPosition();
+  if (pos) {
+    try {
+      const nearby = await loadAircraft(pos.lat, pos.lon);
+      state.aircraft = nearby;
+      state.aircraftAt = Date.now();
+      for (const cs of callsigns) {
+        const hit = nearby.find((a) => a.callsign.replace(/\s+/g, "").toUpperCase() === cs);
+        if (hit && !hit.onGround) {
+          lockAircraft(hit, "adsb.lol nearby");
+          return { aircraft: hit, source: "adsb.lol nearby" };
+        }
+      }
+      const match = matchOwnShip({ lat: pos.lat, lon: pos.lon, altM: pos.altM, accuracyM: 4000 }, nearby);
+      if (match) {
+        lockAircraft(match.aircraft, "adsb.lol nearest");
+        return { aircraft: match.aircraft, source: "adsb.lol nearest" };
+      }
+    } catch (err) {
+      detail = err?.message || detail;
+    }
+  }
+  return { detail };
 }
 
 async function findMyPlane() {
@@ -687,6 +757,7 @@ function frame() {
 
 function frameBody() {
   if (sim) applySim();
+  else applySchedule();
   if (!setup.hidden) return;
   const { pos, adsb } = currentPosition();
   const heading = currentHeading(pos, adsb);
@@ -783,7 +854,15 @@ async function init() {
   $("flight-form").addEventListener("submit", openFromForm);
   $("lookup-btn").addEventListener("click", onLookup);
   $("find-btn").addEventListener("click", findMyPlane);
-  $("skip-btn").addEventListener("click", () => { persist(); showStage(); });
+  $("skip-btn").addEventListener("click", () => {
+    const booked = knownFlight($("flight-input").value);
+    if (booked) applyKnownRoute(booked);
+    state.liveNote = state.origin && state.destination
+      ? `GPS + ${airportCode(state.origin)} → ${airportCode(state.destination)}`
+      : "GPS only";
+    persist();
+    showStage();
+  });
   $("banner-yes").addEventListener("click", acceptBanner);
   $("banner-no").addEventListener("click", dismissBanner);
   $("more-btn").addEventListener("click", openSheet);

@@ -9,6 +9,7 @@ import {
   greatCircle,
   haversineM,
   horizonM,
+  interpolate,
   norm180,
   normDeg,
   reckon,
@@ -97,6 +98,58 @@ export function searchAirports(list, query, limit = 6) {
   }
   scored.sort((x, y) => y.score - x.score || (y.a.iata ? 1 : 0) - (x.a.iata ? 1 : 0) || x.a.name.length - y.a.name.length);
   return scored.slice(0, limit).map((x) => x.a);
+}
+
+/**
+ * Alaska mainline flights are often flown by Horizon (QXE) or SkyWest (SKW).
+ * ADS-B uses that operating callsign, not ASA.
+ */
+export function operatingCallsigns(candidates) {
+  const out = [];
+  const push = (s) => { if (s && !out.includes(s)) out.push(s); };
+  for (const c of candidates) push(c);
+  for (const c of candidates) {
+    const num = c.match(/^(?:AS|ASA|QXE|SKW)(\d{2,5})$/);
+    if (!num) continue;
+    for (const op of ["QXE", "SKW", "ASA"]) push(op + num[1]);
+  }
+  return icaoFirst(out);
+}
+
+/**
+ * adsbdb currently publishes AS 2321 as LAX–PDX. This flight, on 29 Nov 2026,
+ * is Alaska SEA 16:20 PT to SBP 18:36 PT, operated as QXE2321.
+ */
+export function knownFlight(input) {
+  const raw = String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const num = raw.match(/(?:AS|ASA|QXE|SKW)?(\d{3,5})$/);
+  if (!num || num[1] !== "2321") return null;
+  if (raw && !/^(AS|ASA|QXE|SKW)/.test(raw) && raw !== "2321") return null;
+  return {
+    iata: "AS2321",
+    originCode: "SEA",
+    destinationCode: "SBP",
+    dep: "2026-11-30T00:20:00Z",
+    arr: "2026-11-30T02:36:00Z",
+    callsigns: ["QXE2321", "SKW2321", "ASA2321"],
+  };
+}
+
+/** Fraction 0–1 along a scheduled flight, plus a descent near arrival. */
+export function schedulePoint(origin, destination, depIso, arrIso, now = Date.now()) {
+  const dep = Date.parse(depIso);
+  const arr = Date.parse(arrIso);
+  if (!Number.isFinite(dep) || !Number.isFinite(arr) || arr <= dep) return null;
+  const fraction = Math.min(1, Math.max(0, (now - dep) / (arr - dep)));
+  const pos = interpolate(origin, destination, fraction);
+  const descend = fraction > 0.82;
+  const altM = descend ? Math.max(500, DEFAULT_ALT_M * (1 - (fraction - 0.82) / 0.18)) : DEFAULT_ALT_M;
+  return {
+    ...pos,
+    fraction,
+    altM,
+    course: bearingDeg(pos, fraction < 0.98 ? destination : origin),
+  };
 }
 
 /** Candidates with ICAO-style callsigns (UAL234) first, which is what ADS-B broadcasts. */

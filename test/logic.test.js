@@ -17,6 +17,9 @@ import {
   callsignCandidates,
   findAirport,
   icaoFirst,
+  knownFlight,
+  operatingCallsigns,
+  schedulePoint,
   matchOwnShip,
   parseAdsbdb,
   parseAircraft,
@@ -80,6 +83,25 @@ test("Cascades labels respect the horizon and the forward cone", () => {
   assert.ok(names.includes("Mt Hood"));
   assert.ok(!names.includes("Mt Shasta"));
   assert.ok(!names.includes("Seattle"));
+});
+
+test("AS 2321 is the Horizon flight SEA to SBP, not the adsbdb city pair", () => {
+  const booked = knownFlight("AS 2321");
+  assert.equal(booked.originCode, "SEA");
+  assert.equal(booked.destinationCode, "SBP");
+  assert.ok(booked.callsigns.includes("QXE2321"));
+  const calls = operatingCallsigns(icaoFirst(callsignCandidates("AS 2321")));
+  assert.ok(calls.includes("QXE2321"));
+  assert.ok(calls.includes("ASA2321"));
+  const mid = schedulePoint(
+    { lat: 47.45, lon: -122.31 },
+    { lat: 35.24, lon: -120.64 },
+    booked.dep,
+    booked.arr,
+    Date.parse("2026-11-30T01:10:00Z"),
+  );
+  assert.ok(mid.fraction > 0.3 && mid.fraction < 0.5, mid.fraction);
+  assert.ok(mid.lat < 47 && mid.lat > 40);
 });
 
 test("flight numbers become ADS-B callsigns", () => {

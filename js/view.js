@@ -276,14 +276,18 @@ export function createView(container, labelRoot) {
       }
       const w = labelRoot.clientWidth;
       let y = pt.y;
-      const clash = (yy) => placed.some((prev) => Math.abs(prev.x - pt.x) < 96 && Math.abs(prev.y - yy) < 34);
-      // Stack upward a few rows; a label with no room left is dropped rather than
-      // moved far from the place it names.
+      let x = pt.x;
+      // A phone window is narrow. Keep a landmark that sits just outside the glass
+      // pinned to the edge so the forward, left, and right views are not blank.
+      if (y >= band.minY && y < band.maxY && Math.abs(x - w / 2) < w * 1.6) {
+        x = Math.min(w - 18, Math.max(18, x));
+      }
+      const clash = (yy) => placed.some((prev) => Math.abs(prev.x - x) < 96 && Math.abs(prev.y - yy) < 34);
       for (let step = 0; step < 3 && clash(y); step++) y -= 36;
-      const on = pt.x > 4 && pt.x < w - 4 && y >= band.minY && y < band.maxY && !clash(y);
-      if (on) placed.push({ x: pt.x, y });
+      const on = x > 8 && x < w - 8 && y >= band.minY && y < band.maxY && !clash(y);
+      if (on) placed.push({ x, y });
       el.hidden = !on;
-      el.style.transform = `translate3d(${pt.x}px, ${y}px, 0) translate(-50%, -100%)`;
+      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
     }
     for (const [id, el] of els) {
       if (!keep.has(id)) {
