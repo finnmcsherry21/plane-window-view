@@ -284,7 +284,7 @@ function showStage() {
   setup.hidden = true;
   stage.hidden = false;
   fillInputs();
-  stage.classList.remove("view-left", "view-right", "view-cockpit", "view-map");
+  stage.classList.remove("view-left", "view-right", "view-cockpit", "view-map", "view-chase");
   stage.classList.add("view-" + state.viewName);
   if (!started) {
     started = true;
@@ -606,9 +606,11 @@ async function onLookup() {
   const typed = $("flight-input").value;
   const candidates = operatingCallsigns(icaoFirst(callsignCandidates(typed)));
   if (!candidates.length) {
-    note.textContent = "Enter a flight number, like AS 2321. Or tap Use GPS only.";
+    note.classList.add("bad");
+    note.textContent = "No flight found. Enter a number like UA 234, UA234, or UAL234, or type the airports below.";
     return;
   }
+  note.classList.remove("bad");
   note.textContent = `Looking up ${candidates.slice(0, 4).join(" / ")}…`;
   state.own = null;
   const epoch = ++routeEpoch;
@@ -626,6 +628,14 @@ async function onLookup() {
   routeChecked = true;
   fillInputs();
   const pair = state.origin && state.destination ? `${airportCode(state.origin)} → ${airportCode(state.destination)}` : "";
+  if (!ac && !pair) {
+    const shown = typed.trim() || "that number";
+    note.classList.add("bad");
+    note.textContent = `No flight found for ${shown}. Nothing matched the live feed, the schedule, or a published route. Try UA 234 or UAL234, or enter From and To.`;
+    state.liveNote = "";
+    return;
+  }
+  note.classList.remove("bad");
   const liveText = ac
     ? `Live via ${live.source}: ${ac.callsign} at ${formatAltM(ac.altM)}${ac.track != null ? `, track ${formatHdg(ac.track)}` : ""}.`
     : "Not airborne right now.";
@@ -948,7 +958,7 @@ function renderHud(pos, heading) {
   if (state.satNote && state.layers.sats) extra.push(state.satNote);
   if (navigator.onLine === false) extra.push("Offline — saved charts and places");
   $("hud-extra").textContent = extra.join("   ·   ");
-  $("recenter").hidden = !(state.viewName === "map" && !view.follow);
+  $("recenter").hidden = !((state.viewName === "map" || state.viewName === "chase") && !view.follow);
   document.querySelectorAll("#views button").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.view === state.viewName));
   });
@@ -982,7 +992,7 @@ function frameBody() {
   updateLines(pos);
   const aimed = buildLabels({
     pos,
-    lookBearing: heading.deg,
+    lookBearing: view.lookOf(heading.deg, state.viewName),
     view: state.viewName,
     layers: state.layers,
     cities: (state.landmarks?.cities || []).map((c) => ({ name: c.n, lat: c.lat, lon: c.lon, pop: c.pop })),
@@ -1024,9 +1034,9 @@ function launchPoints() {
 
 function setViewName(name) {
   state.viewName = name;
-  stage.classList.remove("view-left", "view-right", "view-cockpit", "view-map");
+  stage.classList.remove("view-left", "view-right", "view-cockpit", "view-map", "view-chase");
   stage.classList.add("view-" + name);
-  if (name === "map") view.setFollow(true);
+  if (name === "map" || name === "chase") view.setFollow(true);
 }
 
 function openSheet() {
@@ -1107,7 +1117,7 @@ async function init() {
   }
   window.addEventListener("keydown", (event) => {
     if (event.target.matches("input, textarea")) return;
-    const keys = { "1": "left", "2": "cockpit", "3": "right", "4": "map" };
+    const keys = { "1": "left", "2": "cockpit", "3": "right", "4": "chase", "5": "map" };
     if (keys[event.key] && setup.hidden) setViewName(keys[event.key]);
   });
   window.addEventListener("resize", () => view.resize());
