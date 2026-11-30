@@ -22,7 +22,7 @@
       <div class="setup-inner">
         <p class="kicker">In flight</p>
         <h1>Plane Window</h1>
-        <p class="lede">A synthetic view out the glass, from the phone in your hand. Set the flight if you know it. GPS fills in the rest.</p>
+        <p class="lede">A synthetic view out the glass, from the phone in your hand. Enter the flight number from your boarding pass before you lose Wi-Fi. GPS does the rest.</p>
         <form id="flight-form" autocomplete="off">
           <label class="field" for="flight-input">Flight number <span>optional</span></label>
           <div class="row">
@@ -47,8 +47,6 @@
           </div>
 
           <button id="open-btn" type="submit">Show the view</button>
-          <button id="find-btn" type="button" class="ghost">Find my plane</button>
-          <p id="find-note" class="note" role="status">Matches your GPS position and altitude to a nearby ADS-B aircraft, then asks you to confirm.</p>
           <button id="skip-btn" type="button" class="texty">Use GPS only</button>
         </form>
       </div>
@@ -93,16 +91,6 @@
       </footer>
     </div>
 
-    <div id="banner" hidden role="dialog" aria-labelledby="banner-title">
-      <p id="banner-kicker" class="kicker"></p>
-      <p id="banner-title"></p>
-      <p id="banner-meta"></p>
-      <div class="row">
-        <button id="banner-yes" type="button">This is my flight</button>
-        <button id="banner-no" type="button" class="ghost">Not me</button>
-      </div>
-    </div>
-
     <div id="sheet" hidden>
       <div class="sheet-card" role="dialog" aria-label="Layers">
         <div class="sheet-head">
@@ -115,12 +103,9 @@
           <label><input type="checkbox" data-layer="cities" checked> Cities</label>
           <label><input type="checkbox" data-layer="peaks" checked> Peaks</label>
           <label><input type="checkbox" data-layer="water" checked> Rivers &amp; lakes</label>
-          <label><input type="checkbox" data-layer="aircraft" checked> Aircraft</label>
-          <label><input type="checkbox" data-layer="sats" checked> Satellites</label>
           <label><input type="checkbox" data-layer="launches" checked> Launch sites</label>
         </fieldset>
-        <button id="sheet-find" type="button">Find my plane</button>
-        <button id="sheet-edit" type="button" class="ghost">Edit flight</button>
+        <button id="sheet-edit" type="button">Edit flight</button>
       </div>
     </div>
 

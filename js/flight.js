@@ -24,8 +24,6 @@ export const DEFAULT_LAYERS = {
   cities: true,
   peaks: true,
   water: true,
-  aircraft: true,
-  sats: true,
   launches: true,
 };
 
@@ -177,27 +175,43 @@ export function scheduleQueries(input) {
   return out.slice(0, 5);
 }
 
-/** Prefer the airborne instance, otherwise the nearest flight that has not already landed. */
-export function pickSchedule(flights, now = Date.now()) {
+/**
+ * Pick today's instance of the flight. A phone on the ground at one of the origins means
+ * that leg (a through flight reuses the number). Otherwise the airborne instance, then the
+ * nearest one that has not already landed.
+ */
+export function pickSchedule(flights, now = Date.now(), gps = null) {
   const usable = (flights || []).filter((f) => f?.origin && f?.destination);
+  const notLanded = (f) => {
+    const arr = Date.parse(f.eta || f.schedArr || "");
+    return !(Number.isFinite(arr) && arr < now - 30 * 60 * 1000);
+  };
+  const soon = (f) => {
+    const dep = Date.parse(f.dep || f.schedDep || "");
+    return Number.isFinite(dep) && dep < now + 18 * 3600 * 1000 && dep > now - 3 * 3600 * 1000;
+  };
+  if (gps && Number.isFinite(gps.lat) && !(gps.altM > 1500) && !((gps.speedMps || 0) > 60)) {
+    const here = usable.filter((f) => !f.departed && soon(f) && notLanded(f)
+      && Number.isFinite(f.origin.lat) && haversineM(gps, f.origin) < 30000);
+    if (here.length) return closestInTime(here, now);
+  }
   const live = usable.find((f) => f.live);
   if (live) return live;
   const upcoming = usable.filter((f) => {
-    const arr = Date.parse(f.eta || f.schedArr || "");
     const dep = Date.parse(f.schedDep || f.dep || "");
-    if (Number.isFinite(arr) && arr < now - 30 * 60 * 1000) return false;
+    if (!notLanded(f)) return false;
     if (Number.isFinite(dep) && dep > now + 36 * 3600 * 1000) return false;
-    return Number.isFinite(dep) || Number.isFinite(arr);
+    return Number.isFinite(dep) || Number.isFinite(Date.parse(f.eta || f.schedArr || ""));
   });
-  const pool = upcoming.length ? upcoming : usable;
-  pool.sort((a, b) => {
-    const da = Date.parse(a.schedDep || a.dep || a.eta || "");
-    const db = Date.parse(b.schedDep || b.dep || b.eta || "");
-    const ad = Number.isFinite(da) ? Math.abs(da - now) : Infinity;
-    const bd = Number.isFinite(db) ? Math.abs(db - now) : Infinity;
-    return ad - bd;
-  });
-  return pool[0] || null;
+  return closestInTime(upcoming.length ? upcoming : usable, now);
+}
+
+function closestInTime(pool, now) {
+  const when = (f) => {
+    const t = Date.parse(f.dep || f.schedDep || f.eta || "");
+    return Number.isFinite(t) ? Math.abs(t - now) : Infinity;
+  };
+  return [...pool].sort((a, b) => when(a) - when(b))[0] || null;
 }
 
 function unixIso(sec) {
@@ -216,9 +230,16 @@ export function parseFr24Item(item) {
   const dep = unixIso(tm.real?.departure) || unixIso(tm.estimated?.departure) || schedDep;
   const eta = unixIso(tm.real?.arrival) || unixIso(tm.estimated?.arrival) || unixIso(tm.other?.eta) || schedArr;
   const num = item.identification?.number?.default || "";
+  const hex = String(item.aircraft?.hex || "").trim().toLowerCase();
   return {
     iata: num,
-    callsign: item.identification?.callsign || num,
+    // FR24 fills these once the aircraft is airborne. The callsign is what ADS-B
+    // broadcasts (BA117 flies as BAW17R), and the hex is the transponder itself.
+    callsign: String(item.identification?.callsign || "").trim().toUpperCase(),
+    hex: /^[0-9a-f]{6}$/.test(hex) ? hex : "",
+    // The operating carrier's number, e.g. QX2321 for a Horizon-flown AS2321.
+    operator: String(item.identification?.number?.alternative || "").toUpperCase(),
+    departed: !!item.time?.real?.departure,
     origin,
     destination,
     schedDep,
@@ -347,8 +368,11 @@ export function schedulePoint(origin, destination, depIso, arrIso, now = Date.no
   if (!Number.isFinite(dep) || !Number.isFinite(arr) || arr <= dep) return null;
   const fraction = Math.min(1, Math.max(0, (now - dep) / (arr - dep)));
   const pos = interpolate(origin, destination, fraction);
-  const descend = fraction > 0.82;
-  const altM = descend ? Math.max(500, DEFAULT_ALT_M * (1 - (fraction - 0.82) / 0.18)) : DEFAULT_ALT_M;
+  // Climb over the first 12% and descend over the last 18%, so a gate or a final
+  // approach is not drawn from cruise altitude.
+  let altM = DEFAULT_ALT_M;
+  if (fraction < 0.12) altM = Math.max(150, DEFAULT_ALT_M * (fraction / 0.12));
+  else if (fraction > 0.82) altM = Math.max(150, DEFAULT_ALT_M * (1 - (fraction - 0.82) / 0.18));
   return {
     ...pos,
     fraction,
@@ -430,55 +454,12 @@ export function parseAircraft(payload) {
   return out;
 }
 
-/**
- * Match the phone to a nearby airborne aircraft.
- * A cabin GPS often has no altitude, so a tight vertical match is tried first and
- * then the nearest aircraft already at cruise altitude.
- */
-export function matchOwnShip(gps, aircraft) {
-  if (!gps || !Number.isFinite(gps.lat)) return null;
-  const acc = Math.max(30, gps.accuracyM || 0);
-  const horizLimit = Math.min(12000, Math.max(4000, acc * 4));
-  const flying = aircraft.filter((ac) => !ac.onGround && ac.altM != null && Number.isFinite(ac.lat));
-  const hits = [];
-  if (gps.altM != null) {
-    for (const ac of flying) {
-      const d = haversineM(gps, ac);
-      if (d > horizLimit) continue;
-      const vert = Math.abs(gps.altM - ac.altM);
-      if (vert > 800) continue;
-      hits.push({ aircraft: ac, distanceM: d, vertM: vert, score: d + vert * 0.35, how: "altitude" });
-    }
-  }
-  if (!hits.length) {
-    for (const ac of flying) {
-      if (ac.altM < 2500) continue;
-      const d = haversineM(gps, ac);
-      if (d > 20000) continue;
-      hits.push({ aircraft: ac, distanceM: d, vertM: null, score: d, how: "nearest-cruise" });
-    }
-  }
-  hits.sort((a, b) => a.score - b.score);
-  if (!hits.length) return null;
-  const best = hits[0];
-  const ambiguous = hits.length > 1 && hits[1].distanceM < best.distanceM * 1.5 + 400;
-  return { ...best, ambiguous, others: hits.length };
-}
-
 export function resolveHeading({ override, adsb, gpsCourse, gpsSpeed, routeBearing }) {
   if (override != null && Number.isFinite(override)) return { deg: normDeg(override), source: "MANUAL" };
   if (adsb && adsb.fresh && Number.isFinite(adsb.track)) return { deg: normDeg(adsb.track), source: "ADSB" };
   if (Number.isFinite(gpsCourse) && (gpsSpeed || 0) > 12) return { deg: normDeg(gpsCourse), source: "GPS" };
   if (Number.isFinite(routeBearing)) return { deg: normDeg(routeBearing), source: "ROUTE" };
   return { deg: 0, source: "NONE" };
-}
-
-/** hexdb.io returns { flight, route: "SEA-FAI" }. Airports are resolved by the caller. */
-export function parseHexRoute(data) {
-  const route = String(data?.route || "");
-  const parts = route.split("-").map((s) => s.trim().toUpperCase()).filter(Boolean);
-  if (parts.length < 2) return null;
-  return { callsign: String(data.flight || "").trim(), from: parts[0], to: parts[1] };
 }
 
 function usableFix(fix, now, maxAge, maxAcc) {
@@ -582,9 +563,8 @@ export function saveLayers(storage, layers) {
 
 function pushLabel(out, pos, lookBearing, view, cone, partial) {
   const distM = haversineM(pos, partial);
-  const horizon = partial.horizonM;
-  if (partial.kind !== "sat" && distM > horizon) return;
-  const bearing = partial.az != null ? partial.az : bearingDeg(pos, partial);
+  if (distM > partial.horizonM) return;
+  const bearing = bearingDeg(pos, partial);
   const rel = Math.abs(norm180(bearing - lookBearing));
   if (view !== "map" && rel > cone) return;
   out.push({ ...partial, distM, rel, bearing });
@@ -605,8 +585,6 @@ export function buildLabels({
   peaks = [],
   lakes = [],
   rivers = [],
-  aircraft = [],
-  sats = [],
   launches = [],
   airports = [],
 }) {
@@ -631,37 +609,6 @@ export function buildLabels({
       add({ id: `river:${r.name}`, kind: "river", name: r.name, lat: r.label.lat, lon: r.label.lon, place: "ground" });
     }
   }
-  if (layers.aircraft) {
-    for (const ac of aircraft) {
-      add({
-        id: `ac:${ac.hex || ac.callsign}`,
-        kind: "aircraft",
-        name: ac.callsign,
-        lat: ac.lat,
-        lon: ac.lon,
-        altM: ac.altM,
-        altFt: ac.altFt,
-        track: ac.track,
-        place: view === "map" ? "ground" : "air",
-      });
-    }
-  }
-  if (layers.sats) {
-    for (const s of sats) {
-      add({
-        id: `sat:${s.norad || s.name}`,
-        kind: "sat",
-        name: s.name,
-        lat: s.lat,
-        lon: s.lon,
-        altM: s.altM,
-        el: s.el,
-        az: s.az,
-        highlight: s.kind || "",
-        place: view === "map" ? "ground" : "air",
-      });
-    }
-  }
   if (layers.launches) {
     for (const s of launches) add({ id: `pad:${s.name}`, kind: "launch", name: s.name, lat: s.lat, lon: s.lon, soon: !!s.soon, place: "ground" });
   }
@@ -674,8 +621,6 @@ export function buildLabels({
   labels = take(labels, "peak", view === "map" ? 8 : 6, (l) => l.distM / (l.ft > 12000 ? 1.8 : 1) + l.rel * 400);
   labels = take(labels, "lake", 4, (l) => l.distM + l.rel * 300);
   labels = take(labels, "river", 3, (l) => l.distM + l.rel * 300);
-  labels = take(labels, "aircraft", 10, (l) => l.distM);
-  labels = take(labels, "sat", 12, (l) => (l.highlight === "iss" ? -1000 : 0) - (l.el || 0));
   labels = take(labels, "launch", 4, (l) => (l.soon ? -1e7 : 0) + l.distM);
   return labels.map((l) => ({
     ...l,
@@ -686,11 +631,6 @@ export function buildLabels({
 
 function secondary(l) {
   if (l.kind === "peak") return `${formatFt(l.ft)} · ${formatNm(l.distM)}`;
-  if (l.kind === "aircraft") return `${formatFt(l.altFt)} · ${formatNm(l.distM)}`;
-  if (l.kind === "sat") {
-    const el = l.el != null ? `${Math.round(l.el)}° up` : "";
-    return el;
-  }
   if (l.kind === "launch") return l.soon ? "Next launch" : formatNm(l.distM);
   if (l.kind === "route") return l.detail || formatNm(l.distM);
   return formatNm(l.distM);

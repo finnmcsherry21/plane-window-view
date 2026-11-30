@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
@@ -26,18 +25,15 @@ import {
   routeAgrees,
   scheduleQueries,
   schedulePoint,
-  matchOwnShip,
   parseAdsbdb,
   parseAircraft,
   resolveHeading,
   resolvePosition,
   searchAirports,
 } from "../js/flight.js";
-import { parseLaunch, parseTLE, pickLive, satKind } from "../js/live.js";
+import { parseLaunch, pickLive } from "../js/live.js";
 import { proxied } from "../js/config.js";
 
-const require = createRequire(import.meta.url);
-const satellite = require("../vendor/satellite.min.js");
 const airports = JSON.parse(readFileSync(new URL("../data/airports.json", import.meta.url))).map(asAirport);
 
 const SEA = findAirport(airports, "SEA");
@@ -76,7 +72,7 @@ test("Cascades labels respect the horizon and the forward cone", () => {
     pos,
     lookBearing: 180,
     view: "cockpit",
-    layers: { cities: true, peaks: true, water: true, aircraft: true, sats: true, launches: true },
+    layers: { cities: true, peaks: true, water: true, launches: true },
     peaks: [
       { name: "Mt Rainier", lat: 46.8523, lon: -121.7603, ft: 14411 },
       { name: "Mt Hood", lat: 45.3736, lon: -121.6959, ft: 11249 },
@@ -182,20 +178,6 @@ test("airport search prefers the IATA code", () => {
   assert.equal(searchAirports(airports, "s").length, 0);
 });
 
-test("own-ship match needs to be close in position and altitude", () => {
-  const gps = { lat: 47, lon: -122, altM: 10000, accuracyM: 40 };
-  const near = { hex: "abc", callsign: "UAL1", lat: 47.004, lon: -122.004, altM: 10200, onGround: false, track: 180 };
-  const far = { hex: "def", callsign: "DAL2", lat: 48, lon: -122, altM: 10000, onGround: false, track: 90 };
-  const high = { hex: "fff", callsign: "SWA9", lat: 47.001, lon: -122.001, altM: 12000, onGround: false, track: 10 };
-  assert.equal(matchOwnShip(gps, [far, near, high]).aircraft.hex, "abc");
-  const fallback = matchOwnShip(gps, [high, far]);
-  assert.equal(fallback.aircraft.hex, "fff");
-  assert.equal(fallback.how, "nearest-cruise");
-  const cruise = matchOwnShip({ ...gps, altM: null }, [near]);
-  assert.equal(cruise.aircraft.hex, "abc");
-  assert.equal(cruise.how, "nearest-cruise");
-});
-
 test("heading falls through ADS-B, GPS, then the route", () => {
   assert.equal(resolveHeading({ override: 10, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, routeBearing: 50 }).source, "MANUAL");
   assert.equal(resolveHeading({ override: null, adsb: { track: 20, fresh: true }, gpsCourse: 30, gpsSpeed: 100, routeBearing: 50 }).source, "ADSB");
@@ -267,21 +249,6 @@ test("launch list payload keeps the pad", () => {
   assert.equal(launch.site, "Taiyuan");
 });
 
-test("ISS elements propagate near 400 km", () => {
-  const text = [
-    "ISS (ZARYA)",
-    "1 25544U 98067A   26332.04031741  .00004674  00000+0  90938-4 0  9999",
-    "2 25544  51.6312 209.2135 0007395  72.8625 287.3173 15.49639368597158",
-  ].join("\n");
-  const [iss] = parseTLE(text);
-  assert.equal(satKind(iss.name), "iss");
-  const satrec = satellite.twoline2satrec(iss.tle1, iss.tle2);
-  const when = new Date("2026-11-28T12:00:00Z");
-  const pv = satellite.propagate(satrec, when);
-  const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(when));
-  assert.ok(geo.height > 390 && geo.height < 460, geo.height);
-});
-
 test("a tracked flight far from the phone becomes the viewpoint", () => {
   const now = 2_000_000;
   const gps = { lat: 42.36, lon: -71.06, altM: 20, accuracyM: 10, time: now - 500 };
@@ -321,4 +288,60 @@ test("labels still show near the ground", () => {
     cities: [{ name: "Seattle", lat: 47.6062, lon: -122.3321, pop: 750 }],
   });
   assert.deepEqual(labels.map((l) => l.name), ["Seattle"]);
+});
+
+test("FlightRadar24 rows carry the live callsign, hex, and operating carrier", () => {
+  const base = {
+    airport: {
+      origin: { name: "London Heathrow", code: { iata: "LHR", icao: "EGLL" }, position: { latitude: 51.47, longitude: -0.45 } },
+      destination: { name: "New York JFK", code: { iata: "JFK", icao: "KJFK" }, position: { latitude: 40.64, longitude: -73.78 } },
+    },
+  };
+  const live = parseFr24Item({
+    ...base,
+    identification: { number: { default: "BA117", alternative: null }, callsign: "BAW17R" },
+    aircraft: { hex: "400685" },
+    status: { live: true },
+    time: { scheduled: { departure: 1796026800, arrival: 1796055600 }, real: { departure: 1796029650 } },
+  });
+  assert.equal(live.callsign, "BAW17R");
+  assert.equal(live.hex, "400685");
+  assert.equal(live.departed, true);
+  const scheduled = parseFr24Item({
+    ...base,
+    identification: { number: { default: "AS2321", alternative: "QX2321" }, callsign: null },
+    aircraft: null,
+    status: { live: false },
+    time: { scheduled: { departure: 1796774460, arrival: 1796783160 }, real: {} },
+  });
+  assert.equal(scheduled.callsign, "");
+  assert.equal(scheduled.hex, "");
+  assert.equal(scheduled.operator, "QX2321");
+  assert.equal(scheduled.departed, false);
+  assert.ok(operatingCallsigns(icaoFirst(callsignCandidates(scheduled.operator))).includes("QXE2321"));
+});
+
+test("a phone at the gate picks the leg that leaves from that airport", () => {
+  const sea = findAirport(airports, "SEA");
+  const sfo = findAirport(airports, "SFO");
+  const lax = findAirport(airports, "LAX");
+  const now = Date.parse("2026-11-30T18:00:00Z");
+  const leg1 = { origin: sfo, destination: sea, live: true, departed: true, dep: "2026-11-30T16:00:00Z", eta: "2026-11-30T18:10:00Z" };
+  const leg2 = { origin: sea, destination: lax, live: false, departed: false, schedDep: "2026-11-30T19:00:00Z", dep: "2026-11-30T19:00:00Z", eta: "2026-11-30T21:40:00Z" };
+  assert.equal(pickSchedule([leg1, leg2], now), leg1);
+  const atGate = { lat: sea.lat + 0.01, lon: sea.lon, altM: 120, speedMps: 0 };
+  assert.equal(pickSchedule([leg1, leg2], now, atGate), leg2);
+  const cruising = { lat: 42, lon: -122, altM: 10000, speedMps: 230 };
+  assert.equal(pickSchedule([leg1, leg2], now, cruising), leg1);
+});
+
+test("the timetable position climbs out and descends instead of sitting at cruise", () => {
+  const a = { lat: 47.45, lon: -122.31 };
+  const b = { lat: 35.24, lon: -120.64 };
+  const dep = "2026-11-30T00:00:00Z";
+  const arr = "2026-11-30T02:00:00Z";
+  const at = (min) => schedulePoint(a, b, dep, arr, Date.parse(dep) + min * 60000);
+  assert.ok(at(0).altM < 500);
+  assert.ok(at(60).altM > 10000);
+  assert.ok(at(119).altM < 1500);
 });

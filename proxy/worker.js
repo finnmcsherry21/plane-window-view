@@ -1,6 +1,6 @@
 /**
- * Minimal CORS proxy for Plane Window's live ADS-B feeds, as a Cloudflare Worker.
- * adsb.lol and adsb.fi answer from servers but send no CORS headers, so the page
+ * Minimal CORS proxy for Plane Window's live ADS-B feed, as a Cloudflare Worker.
+ * adsb.lol answers from servers but send no CORS headers, so the page
  * cannot read them directly. This forwards GET ?url=<encoded URL> to an allowlisted
  * host only and adds Access-Control-Allow-Origin. No keys are involved.
  *
@@ -9,7 +9,7 @@
  * with ?proxy=https://<name>.<account>.workers.dev/
  */
 
-const ALLOW_HOSTS = new Set(["api.adsb.lol", "opendata.adsb.fi"]);
+const ALLOW_HOSTS = new Set(["api.adsb.lol"]);
 // Restrict to your site. Add http://127.0.0.1:4173 while testing locally.
 const ALLOW_ORIGINS = new Set(["https://finnmcsherry21.github.io", "http://127.0.0.1:4173", "http://localhost:4173"]);
 

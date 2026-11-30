@@ -1,5 +1,5 @@
 /**
- * Live ADS-B feeds (adsb.lol, adsb.fi) answer from a server but send no CORS
+ * The live ADS-B feed (adsb.lol) answers from a server but send no CORS
  * headers, so a browser can only read them through a small proxy you control.
  * See proxy/worker.js and the README. Set DEFAULT_PROXY to bake your proxy URL
  * into the site, or open the page once with ?proxy=https://your-proxy.example/

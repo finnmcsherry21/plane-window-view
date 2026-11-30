@@ -72,14 +72,14 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
 }
 .row { display: flex; gap: 8px; align-items: center; }
 .row input { flex: 1; }
-#lookup-btn, .ghost, #open-btn, #banner-yes, #sheet-find, #hdg-auto, #hdg-minus, #hdg-plus, #more-btn, #recenter, #sheet-close, #views button {
+#lookup-btn, .ghost, #open-btn, #hdg-auto, #hdg-minus, #hdg-plus, #more-btn, #recenter, #sheet-close, #views button {
   border: 1px solid var(--line);
   background: transparent;
   border-radius: 999px;
   padding: 10px 14px;
   min-height: 44px;
 }
-#open-btn, #banner-yes, #sheet-find {
+#open-btn, #sheet-edit {
   width: 100%;
   margin-top: 18px;
   background: var(--amber);
@@ -87,7 +87,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   border-color: transparent;
   font-weight: 650;
 }
-#find-btn, #sheet-edit, #compass-btn { width: 100%; margin-top: 8px; }
+#sheet-edit { width: 100%; margin-top: 8px; }
 .texty {
   display: block;
   width: 100%;
@@ -284,16 +284,10 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
 }
 .label.peak { color: var(--peak); }
 .label.lake, .label.river { color: var(--water); }
-.label.aircraft { color: var(--air); }
-.label.sat { color: var(--sat); }
-.label.iss { color: var(--iss); }
-.label.iss .name { font-size: 13px; }
 .label.launch { color: var(--launch); }
 .label.route { color: #fff; }
-.label.starlink { color: #b9c7ff; }
-.label.starlink .name { letter-spacing: 0.04em; }
 
-#banner, #sheet {
+#sheet {
   position: fixed;
   z-index: 8;
   inset: 0;
@@ -302,20 +296,13 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   background: rgba(0, 0, 0, 0.35);
   padding: 16px;
 }
-#banner {
-  align-items: center;
-  background: rgba(0, 0, 0, 0.5);
-}
-#banner[hidden], #sheet[hidden], #setup[hidden], #stage[hidden] { display: none; }
-#banner, .sheet-card {
+#sheet[hidden], #setup[hidden], #stage[hidden] { display: none; }
+.sheet-card {
   background: #10161c;
   border: 1px solid var(--line);
   border-radius: 18px;
   padding: 16px;
 }
-#banner { width: min(420px, 100%); margin: auto; }
-#banner-title { margin: 0; font-size: 28px; font-family: var(--mono); letter-spacing: 0.04em; }
-#banner-meta { color: var(--dim); }
 .sheet-card { width: min(460px, 100%); margin: 0 auto; max-height: min(80dvh, 640px); overflow: auto; }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .sheet-head h2 { margin: 0; font-size: 18px; font-weight: 600; }

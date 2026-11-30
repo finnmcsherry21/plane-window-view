@@ -1,4 +1,4 @@
-const SHELL = "plane-window-shell-v6";
+const SHELL = "plane-window-shell-v7";
 const TILES = "plane-window-tiles-v2";
 const FILES = [
   "./",
@@ -13,7 +13,6 @@ const FILES = [
   "./js/view.js",
   "./vendor/maplibre-gl.js",
   "./vendor/maplibre-gl.css",
-  "./vendor/satellite.min.js",
   "./data/airports.json",
   "./data/landmarks.json",
   "./data/launch-sites.json",

@@ -3,7 +3,7 @@
 // Then open http://127.0.0.1:4173/?proxy=http://127.0.0.1:8787/
 import { createServer } from "node:http";
 
-const ALLOW_HOSTS = new Set(["api.adsb.lol", "opendata.adsb.fi"]);
+const ALLOW_HOSTS = new Set(["api.adsb.lol"]);
 const PORT = Number(process.env.PORT || 8787);
 
 createServer(async (req, res) => {
