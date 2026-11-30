@@ -98,6 +98,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   min-height: 44px;
 }
 .note { min-height: 1.2em; color: var(--dim); font-size: 13px; line-height: 1.4; margin: 8px 0; }
+.note.bad { color: #ffb4a8; }
 .suggest {
   position: absolute;
   z-index: 5;
@@ -133,7 +134,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   background: linear-gradient(180deg, #070b12 0%, #1a3c54 24%, #d5e2ea 32%, #8ea4ae 36%, #243028 52%, #101614 100%);
 }
 #map { z-index: 1; }
-#labels { z-index: 2; overflow: hidden; pointer-events: none; }
+#labels { z-index: 4; overflow: hidden; pointer-events: none; }
 #bezel {
   z-index: 3;
   pointer-events: none;
@@ -153,7 +154,20 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   display: none;
 }
 #stage.view-cockpit #shield { display: block; }
-#stage.view-map #bezel { display: none; }
+#stage.view-map #bezel, #stage.view-chase #bezel { display: none; }
+#credits {
+  position: absolute;
+  z-index: 5;
+  left: 12px;
+  right: 72px;
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.3;
+  color: #f4f7f8;
+  text-shadow: 0 1px 2px #000, 0 0 6px #000;
+  pointer-events: none;
+}
 
 #waiting {
   position: absolute;
@@ -244,7 +258,7 @@ input[type="text"], input:not([type]), #flight-input, #origin-input, #dest-input
   color-scheme: dark;
 }
 #views { display: flex; flex: 1; gap: 4px; }
-#views button { flex: 1; padding: 8px 2px; min-height: 44px; font-size: 11px; }
+#views button { flex: 1; padding: 8px 1px; min-height: 44px; font-size: 10px; }
 #views button[aria-pressed="true"] { background: var(--amber); color: #1a1206; border-color: transparent; }
 #more-btn, #recenter { flex: 0 0 auto; }
 

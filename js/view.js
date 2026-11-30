@@ -119,6 +119,8 @@ export function createView(container, labelRoot) {
   let follow = true;
   let mapFramed = false;
   let lastCam = null;
+  let orbitPitch = 62;
+  let chaseDrag = null;
   const els = new Map();
   let plane = null;
 
@@ -134,7 +136,7 @@ export function createView(container, labelRoot) {
 
   function syncPlane(pos, heading, view) {
     if (!map || !ready || !maplibre?.Marker) return;
-    if (view !== "map" || !pos) {
+    if ((view !== "map" && view !== "chase") || !pos) {
       if (plane) plane.getElement().hidden = true;
       return;
     }
@@ -152,23 +154,52 @@ export function createView(container, labelRoot) {
     plane.setRotation(Number.isFinite(heading) ? heading : 0);
   }
 
-  function setInteractive(on) {
+  function setGestures(view) {
     if (!map) return;
-    const names = ["dragPan", "scrollZoom", "boxZoom", "dragRotate", "keyboard", "doubleClickZoom", "touchZoomRotate"];
-    for (const name of names) {
+    const handlers = ["dragPan", "scrollZoom", "boxZoom", "dragRotate", "keyboard", "doubleClickZoom", "touchZoomRotate", "touchPitch"];
+    for (const name of handlers) {
       const h = map[name];
-      if (h && h.enable) h[on ? "enable" : "disable"]();
+      if (h && h.disable) h.disable();
     }
-    if (on && map.dragRotate) map.dragRotate.disable();
-    if (on && map.touchZoomRotate) map.touchZoomRotate.disableRotation();
+    if (view === "map") {
+      map.dragPan.enable();
+      map.scrollZoom.enable();
+      map.touchZoomRotate.enable();
+      map.touchZoomRotate.disableRotation();
+      if (map.doubleClickZoom) map.doubleClickZoom.enable();
+    } else if (view === "chase") {
+      map.scrollZoom.enable();
+      map.touchZoomRotate.enable();
+      map.touchZoomRotate.enableRotation();
+      if (map.touchPitch) map.touchPitch.enable();
+    }
+  }
+
+  function chaseZoom(altM) {
+    const km = Math.max(2, (altM || 10000) / 1000);
+    return Math.min(13.2, Math.max(9.2, 13.5 - Math.log2(km)));
   }
 
   function applyCamera(pos, heading, view) {
     if (!map || !ready || !pos) return;
     mode = view;
     const bearing = lookOf(heading, view);
+    if (view === "chase") {
+      setGestures("chase");
+      mapFramed = false;
+      const camBearing = follow ? bearing : map.getBearing();
+      const camPitch = follow ? orbitPitch : map.getPitch();
+      map.jumpTo({
+        center: [pos.lon, pos.lat],
+        bearing: camBearing,
+        pitch: Math.min(80, Math.max(15, camPitch)),
+        zoom: follow ? chaseZoom(pos.altM) : map.getZoom(),
+      });
+      lastCam = { view, bearing: camBearing };
+      return;
+    }
     if (view === "map") {
-      setInteractive(true);
+      setGestures("map");
       if (!follow) return;
       if (!mapFramed) {
         // Zoom as if looking straight down from well above the aircraft, then tilt for 3D.
@@ -182,7 +213,7 @@ export function createView(container, labelRoot) {
       lastCam = { view, bearing };
       return;
     }
-    setInteractive(false);
+    setGestures("window");
     mapFramed = false;
     const pitch = PITCH[view] ?? 80;
     const key = `${view}:${pos.lat.toFixed(4)}:${pos.lon.toFixed(4)}:${Math.round(pos.altM)}:${bearing.toFixed(1)}`;
@@ -205,7 +236,7 @@ export function createView(container, labelRoot) {
     const rel = Math.abs(norm180((label.az != null && view !== "map" ? label.az : bearingDeg(viewer, label)) - bearing));
     if (view !== "map" && rel > 92) return null;
 
-    if (map && ready && !failed) {
+    if (map && ready && !failed && view !== "chase") {
       try {
         const ground = map.project([label.lon, label.lat]);
         let y = ground.y;
@@ -216,7 +247,10 @@ export function createView(container, labelRoot) {
           const fov = map.transform?.fov || (36.87 * Math.PI / 180);
           y -= (elev - groundElev) * (height / fov);
         }
-        return { x: ground.x, y };
+        const usable = Number.isFinite(ground.x) && Number.isFinite(y)
+          && Math.abs(ground.x - width / 2) < width * 1.25
+          && y > -height * 0.35 && y < height * 1.35;
+        if (usable) return { x: ground.x, y };
       } catch {
         /* angular fallback below */
       }
@@ -274,20 +308,32 @@ export function createView(container, labelRoot) {
         el.hidden = true;
         continue;
       }
-      const w = labelRoot.clientWidth;
-      let y = pt.y;
-      let x = pt.x;
-      // A phone window is narrow. Keep a landmark that sits just outside the glass
-      // pinned to the edge so the forward, left, and right views are not blank.
-      if (y >= band.minY && y < band.maxY && Math.abs(x - w / 2) < w * 1.6) {
-        x = Math.min(w - 18, Math.max(18, x));
+      const w = labelRoot.clientWidth || window.innerWidth;
+      const h = labelRoot.clientHeight || window.innerHeight;
+      if (w < 20 || h < 20) {
+        el.hidden = true;
+        continue;
       }
-      const clash = (yy) => placed.some((prev) => Math.abs(prev.x - x) < 96 && Math.abs(prev.y - yy) < 34);
-      for (let step = 0; step < 3 && clash(y); step++) y -= 36;
-      const on = x > 8 && x < w - 8 && y >= band.minY && y < band.maxY && !clash(y);
+      let x = pt.x;
+      let y = pt.y;
+      const minY = Math.min(band.minY, h - 80);
+      const maxY = Math.max(band.maxY, minY + 48);
+      // Pull anything in this window's view into the glass. High pitch puts the
+      // horizon under the header, which used to hide every label on a phone.
+      x = Math.min(w - 24, Math.max(24, x));
+      y = Math.min(maxY - 4, Math.max(minY, y));
+      const clash = (yy) => placed.some((prev) => Math.abs(prev.x - x) < 92 && Math.abs(prev.y - yy) < 32);
+      for (let step = 0; step < 5 && clash(y); step++) {
+        const down = y + 34;
+        y = down < maxY ? down : minY + (step % 3) * 16;
+        x = Math.min(w - 24, Math.max(24, x + (step % 2 ? 28 : -28)));
+      }
+      const on = y >= minY - 2 && y < maxY && !clash(y);
       if (on) placed.push({ x, y });
       el.hidden = !on;
-      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+      el.style.transform = "translate(-50%, -100%)";
     }
     for (const [id, el] of els) {
       if (!keep.has(id)) {
@@ -320,7 +366,7 @@ export function createView(container, labelRoot) {
     get failed() { return failed; },
     get problems() { return problems; },
     lookOf,
-    setFollow(value) { follow = value; if (value) mapFramed = false; },
+    setFollow(value) { follow = value; if (value) { mapFramed = false; orbitPitch = 62; } },
     get follow() { return follow; },
     noteDrag() { if (mode === "map") follow = false; },
     async start(pos) {
@@ -359,6 +405,28 @@ export function createView(container, labelRoot) {
       // Compact attribution starts expanded; keep it to the (i) button on small screens.
       map.once("load", () => container.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show"));
       map.on("dragstart", () => { if (mode === "map") follow = false; });
+      const endChaseDrag = (event) => {
+        if (!chaseDrag || event.pointerId !== chaseDrag.id) return;
+        chaseDrag = null;
+      };
+      container.addEventListener("pointerdown", (event) => {
+        if (mode !== "chase" || !event.isPrimary) return;
+        chaseDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, bearing: map.getBearing(), pitch: map.getPitch() };
+        follow = false;
+        if (container.setPointerCapture) container.setPointerCapture(event.pointerId);
+        event.preventDefault();
+        event.stopPropagation();
+      }, true);
+      container.addEventListener("pointermove", (event) => {
+        if (!chaseDrag || event.pointerId !== chaseDrag.id || mode !== "chase") return;
+        const bearing = (chaseDrag.bearing + (event.clientX - chaseDrag.x) * 0.45 + 360) % 360;
+        orbitPitch = Math.min(80, Math.max(18, chaseDrag.pitch - (event.clientY - chaseDrag.y) * 0.28));
+        map.jumpTo({ center: map.getCenter(), bearing, pitch: orbitPitch });
+        event.preventDefault();
+        event.stopPropagation();
+      }, true);
+      container.addEventListener("pointerup", endChaseDrag, true);
+      container.addEventListener("pointercancel", endChaseDrag, true);
       // style.load can fire inside the constructor, before a listener exists.
       await new Promise((resolve) => {
         let settled = false;
@@ -369,7 +437,7 @@ export function createView(container, labelRoot) {
       });
       const enable = () => {
         if (!map.getSource("dem")) map.addSource("dem", demSource());
-        map.setTerrain({ source: "dem", exaggeration: 1.8 });
+        map.setTerrain({ source: "dem", exaggeration: 2.2 });
         if (style.sky && map.setSky) map.setSky(style.sky);
         ready = true;
         setGeoJSON("route", [], "#8fd8ea", 2, [1.2, 1.4]);

@@ -13,7 +13,7 @@ Load the page once while you still have decent Wi-Fi, ideally before you board. 
 3. **Find my plane** uses your GPS and the nearest aircraft at cruise altitude. A phone that reports no altitude still matches. It asks you to confirm. If no live feed answers, the view keeps using GPS plus the airports you entered.
 4. **Show the view.** The last flight is remembered on the phone.
 
-**Left window**, **Forward**, and **Right window** look 90° left, ahead, and 90° right of the flight track. **Map** is the overhead 3D view. The track is ADS-B heading, then GPS course, then the bearing from origin to destination. There is no compass.
+**Left window**, **Forward**, and **Right window** look 90° left, ahead, and 90° right of the flight track, over satellite imagery and 3D terrain. **Chase** looks back at the airplane from above and behind; drag to orbit it. **Map** is the overhead 3D view with the airplane icon. The track is ADS-B heading, then GPS course, then the bearing from origin to destination. There is no compass.
 
 If GPS drops out but you had a speed and a destination, the view dead-reckons along the great circle and labels the position **EST**. The route line and the “nm left” readout are the progress along that path.
 

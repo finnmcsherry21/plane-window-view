@@ -60,6 +60,20 @@ test("SEA to SFO is a southbound great circle", () => {
   assert.equal(greatCircle(SEA, SFO, 8).length, 9);
 });
 
+test("each window looks for landmarks in that window, not only straight ahead", () => {
+  const pos = { lat: 46.2, lon: -121.5, altM: 10668 };
+  const peaks = [
+    { name: "Ahead Peak", lat: 45.4, lon: -121.5, ft: 12000 },
+    { name: "Right Peak", lat: 46.2, lon: -122.8, ft: 12000 },
+  ];
+  const ahead = buildLabels({ pos, lookBearing: 180, view: "cockpit", layers: { peaks: true }, peaks }).map((l) => l.name);
+  const right = buildLabels({ pos, lookBearing: 270, view: "right", layers: { peaks: true }, peaks }).map((l) => l.name);
+  assert.ok(ahead.includes("Ahead Peak"));
+  assert.ok(!ahead.includes("Right Peak"));
+  assert.ok(right.includes("Right Peak"));
+  assert.ok(!right.includes("Ahead Peak"));
+});
+
 test("a route that crosses the date line is split", () => {
   const lines = splitDateline([
     { lat: 50, lon: 170 },
