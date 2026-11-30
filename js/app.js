@@ -19,9 +19,11 @@ import {
   buildLabels,
   callsignCandidates,
   icaoFirst,
-  knownFlight,
+  inferTimes,
   operatingCallsigns,
+  pickSchedule,
   schedulePoint,
+  scheduleQueries,
   closestVertex,
   findAirport,
   parseHexRoute,
@@ -48,6 +50,7 @@ import {
   loadLaunch,
   lookupRoute,
   lookupPublishedRoute,
+  lookupSchedule,
   presentSats,
   visibleSats,
   visibleSatsAsync,
@@ -86,6 +89,7 @@ const state = {
   landmarks: null,
   launchSites: [],
   routeLines: null,
+  schedule: null,
   riverLines: null,
   riverAt: null,
 };
@@ -167,6 +171,10 @@ function persist() {
     destination: state.destination,
     own: state.own,
     override: state.override,
+    dep: state.schedule?.dep || null,
+    arr: state.schedule?.arr || null,
+    schedDep: state.schedule?.schedDep || null,
+    schedArr: state.schedule?.schedArr || null,
   });
 }
 
@@ -178,7 +186,36 @@ function loadSaved() {
   state.callsign = saved.callsign || "";
   state.own = saved.own?.hex ? saved.own : null;
   state.override = Number.isFinite(saved.override) ? saved.override : null;
+  if ((saved.dep || saved.arr) && state.origin && state.destination) {
+    state.schedule = {
+      origin: state.origin,
+      destination: state.destination,
+      dep: saved.dep || null,
+      arr: saved.arr || null,
+      schedDep: saved.schedDep || null,
+      schedArr: saved.schedArr || null,
+    };
+  }
   return !!(state.origin || state.destination || state.callsign);
+}
+
+function toLocalInput(iso) {
+  const d = new Date(iso || "");
+  if (!iso || Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromLocalInput(value) {
+  if (!value) return null;
+  const t = new Date(value).getTime();
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+function clock(iso) {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return "";
+  return new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function fillInputs() {
@@ -193,6 +230,12 @@ function fillInputs() {
     if (el && document.activeElement !== el) el.value = value;
   }
   if (document.activeElement !== $("flight-input") && state.callsign) $("flight-input").value = state.callsign;
+  const dep = toLocalInput(state.schedule?.dep);
+  const eta = toLocalInput(state.schedule?.arr);
+  for (const [id, value] of [["dep-input", dep], ["hud-dep", dep], ["eta-input", eta], ["hud-eta", eta]]) {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = value;
+  }
 }
 
 function currentPosition() {
@@ -413,17 +456,6 @@ async function resolveField(which, input) {
   return found;
 }
 
-function applyKnownRoute(flight) {
-  const origin = findAirport(airports, flight.originCode);
-  const destination = findAirport(airports, flight.destinationCode);
-  if (!origin || !destination) return false;
-  state.origin = origin;
-  state.destination = destination;
-  state.callsign = flight.iata;
-  state.schedule = { origin, destination, dep: flight.dep, arr: flight.arr };
-  return true;
-}
-
 function setRoute(origin, destination, schedule) {
   state.origin = origin;
   state.destination = destination;
@@ -434,34 +466,54 @@ function setRoute(origin, destination, schedule) {
 let routeEpoch = 0;
 let routeChecked = false;
 
-/** adsbdb returns 404 for a SkyWest callsign it has never stored, and the browser logs that. Ask only when the user typed SKW. */
+const SECONDARY = /^(QXE|SKW|EDV|RPA|ENY|PDT|JIA|ASH|GJS|AWI|UCA|ASQ)/;
+
+/** Ask adsbdb for the mainline callsign, and for an ICAO callsign the user actually typed. */
 function publishedCandidates(typed, candidates) {
-  const typedSkywest = callsignCandidates(typed).some((cs) => cs.startsWith("SKW"));
-  return typedSkywest ? candidates : candidates.filter((cs) => !cs.startsWith("SKW"));
+  const compact = String(typed || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const out = [];
+  const push = (s) => { if (s && !out.includes(s)) out.push(s); };
+  if (/^[A-Z]{3}\d+$/.test(compact)) push(compact.replace(/^([A-Z]{3})0+(\d+)$/, (_, p, n) => p + String(Number(n))));
+  for (const c of candidates) {
+    if (/^[A-Z]{3}\d/.test(c) && !SECONDARY.test(c)) push(c);
+  }
+  if (!out.length) {
+    const any = candidates.find((c) => /^[A-Z]{3}\d/.test(c));
+    if (any) push(any);
+  }
+  return out.slice(0, 2);
 }
 
-function decideRoute(aircraft, booked, publishedRoutes) {
+function ourAirport(ap) {
+  if (!ap) return null;
+  return findAirport(airports, ap.iata || ap.icao) || (Number.isFinite(ap.lat) && Number.isFinite(ap.lon) ? ap : null);
+}
+
+function decideRoute(aircraft, schedule, publishedRoutes) {
   const options = [];
-  if (booked) {
-    const origin = findAirport(airports, booked.originCode);
-    const destination = findAirport(airports, booked.destinationCode);
+  if (schedule?.origin && schedule?.destination) {
+    const origin = ourAirport(schedule.origin);
+    const destination = ourAirport(schedule.destination);
     if (origin && destination) {
       options.push({
         origin,
         destination,
-        source: "schedule",
-        schedule: booked,
-        label: `${airportCode(origin)} → ${airportCode(destination)}`,
+        source: "flightradar24",
+        schedule,
+        label: `${airportCode(origin)} → ${airportCode(destination)} (flightradar24)`,
       });
     }
   }
   for (const route of publishedRoutes || []) {
     if (route.origin && route.destination) {
+      const origin = ourAirport(route.origin);
+      const destination = ourAirport(route.destination);
+      if (!origin || !destination) continue;
       options.push({
-        origin: route.origin,
-        destination: route.destination,
+        origin,
+        destination,
         source: route.source || "adsbdb",
-        label: `${airportCode(route.origin)} → ${airportCode(route.destination)} (${route.queried || route.source || "adsbdb"})`,
+        label: `${airportCode(origin)} → ${airportCode(destination)} (${route.queried || route.source || "adsbdb"})`,
       });
     } else if (route.hexdb) {
       const parsed = parseHexRoute(route.hexdb);
@@ -487,7 +539,7 @@ function decideRoute(aircraft, booked, publishedRoutes) {
     }
     const check = routeAgrees(option.origin, option.destination, aircraft);
     if (check.ok) {
-      if (!chosen || option.source === "schedule") chosen = option;
+      if (!chosen) chosen = option;
     } else rejected.push(`${option.label}: ${check.reason}`);
   }
   if (!chosen && canCheck) {
@@ -499,57 +551,87 @@ function decideRoute(aircraft, booked, publishedRoutes) {
   return { chosen, rejected };
 }
 
-function applyChosen(chosen) {
-  if (!chosen) {
+function applyChosen(chosen, aircraft) {
+  if (!chosen?.origin || !chosen?.destination) {
     setRoute(null, null, null);
     return;
   }
-  const schedule = chosen.schedule
-    ? { origin: chosen.origin, destination: chosen.destination, dep: chosen.schedule.dep, arr: chosen.schedule.arr }
-    : null;
+  const sched = chosen.schedule;
+  let dep = sched?.dep || null;
+  let arr = sched?.eta || null;
+  if ((!dep || !arr) && aircraft) {
+    const guessed = inferTimes(chosen.origin, chosen.destination, aircraft);
+    if (guessed) {
+      dep = dep || guessed.dep;
+      arr = arr || guessed.eta;
+    }
+  }
+  const schedule = (dep || arr || sched) ? {
+    origin: chosen.origin,
+    destination: chosen.destination,
+    dep,
+    arr,
+    schedDep: sched?.schedDep || null,
+    schedArr: sched?.schedArr || null,
+    source: chosen.source,
+  } : null;
   setRoute(chosen.origin, chosen.destination, schedule);
+}
+
+function timeSentence(schedule) {
+  if (!schedule) return "";
+  const bits = [];
+  const sd = clock(schedule.schedDep);
+  const sa = clock(schedule.schedArr);
+  if (sd || sa) bits.push(`sched ${sd || "?"}–${sa || "?"}`);
+  const dep = clock(schedule.dep);
+  const eta = clock(schedule.arr);
+  if (dep && dep !== sd) bits.push(`dep ${dep}`);
+  if (eta && eta !== sa) bits.push(`ETA ${eta}`);
+  else if (eta && !sa) bits.push(`ETA ${eta}`);
+  return bits.join(", ");
 }
 
 function routeSentence(chosen, pair) {
   if (!pair) return "No route matched the live track. Edit From and To.";
-  if (chosen?.source === "schedule") return `Using ${pair} for this flight.`;
-  if (chosen?.source === "track") return `Guessed ${pair} from the live track. Edit From or To if that is wrong.`;
-  return `Using ${pair}.`;
+  const when = timeSentence(state.schedule);
+  const tail = when ? ` ${when}.` : "";
+  if (chosen?.source === "flightradar24") return `Using ${pair}.${tail}`;
+  if (chosen?.source === "track") return `Guessed ${pair} from the live track.${tail} Edit From or To if that is wrong.`;
+  return `Using ${pair}.${tail}`;
 }
 
 async function onLookup() {
   const note = $("lookup-note");
   const typed = $("flight-input").value;
-  const booked = knownFlight(typed);
-  let candidates = operatingCallsigns(icaoFirst(callsignCandidates(typed)));
-  if (booked) {
-    for (const cs of booked.callsigns) if (!candidates.includes(cs)) candidates.push(cs);
-  }
+  const candidates = operatingCallsigns(icaoFirst(callsignCandidates(typed)));
   if (!candidates.length) {
-    note.textContent = "Enter a flight number, like QXE2321. Or tap Use GPS only.";
+    note.textContent = "Enter a flight number, like AS 2321. Or tap Use GPS only.";
     return;
   }
   note.textContent = `Looking up ${candidates.slice(0, 4).join(" / ")}…`;
   state.own = null;
   const epoch = ++routeEpoch;
-  const [live, published] = await Promise.all([
+  const [live, published, schedule] = await Promise.all([
     trackFlight(candidates),
     lookupPublishedRoute(publishedCandidates(typed, candidates)),
+    lookupSchedule(scheduleQueries(typed)),
   ]);
   if (epoch !== routeEpoch) return;
   const ac = live.aircraft || null;
-  const { chosen, rejected } = decideRoute(ac, booked, published.routes);
-  applyChosen(chosen);
-  state.callsign = ac?.callsign || booked?.iata || candidates[0];
+  const picked = pickSchedule(schedule.flights);
+  const { chosen, rejected } = decideRoute(ac, picked, published.routes);
+  applyChosen(chosen, ac);
+  state.callsign = ac?.callsign || picked?.iata || candidates[0];
   routeChecked = true;
   fillInputs();
   const pair = state.origin && state.destination ? `${airportCode(state.origin)} → ${airportCode(state.destination)}` : "";
   const liveText = ac
     ? `Live via ${live.source}: ${ac.callsign} at ${formatAltM(ac.altM)}${ac.track != null ? `, track ${formatHdg(ac.track)}` : ""}.`
-    : "Not on the live feed. Using GPS.";
+    : "Not airborne right now.";
   const rejectText = rejected.length ? ` Rejected ${rejected.slice(0, 2).join("; ")}.` : "";
   note.textContent = `${liveText} ${routeSentence(chosen, pair)}${rejectText}`;
-  state.liveNote = ac ? `Tracking ${ac.callsign} via ${live.source}` : (pair ? `GPS + ${pair}` : "GPS only");
+  state.liveNote = ac ? `Tracking ${ac.callsign} via ${live.source}` : (pair ? `Schedule ${pair}` : "GPS only");
   if (rejected.length && pair) state.liveNote += ` · rejected ${rejected[0]}`;
   persist();
   showStage();
@@ -570,15 +652,19 @@ function lockAircraft(ac, source) {
 
 async function trackFlight(callsigns) {
   let detail = "";
-  for (const cs of callsigns) {
+  const found = await Promise.all(callsigns.map(async (cs) => {
     try {
-      const ac = await liveByCallsign(cs);
-      if (!ac) continue;
-      lockAircraft(ac, ac.source || "adsb.lol");
-      return { aircraft: ac, source: ac.source };
+      return await liveByCallsign(cs);
     } catch (err) {
       detail = err?.message || "live feed unavailable";
+      return null;
     }
+  }));
+  const hits = found.filter(Boolean);
+  const hit = hits.find((ac) => !ac.onGround) || hits[0];
+  if (hit) {
+    lockAircraft(hit, hit.source || "adsb.lol");
+    return { aircraft: hit, source: hit.source, detail };
   }
   applySchedule();
   const { pos } = currentPosition();
@@ -690,11 +776,14 @@ async function acceptBanner() {
   state.override = null;
   $("find-note").textContent = `Using ${ac.callsign}.`;
   try {
-    const booked = knownFlight(ac.callsign);
-    const published = await lookupRoute(ac.callsign);
-    const { chosen, rejected } = decideRoute(ac, booked, published ? [published] : []);
+    const [published, schedule] = await Promise.all([
+      lookupRoute(ac.callsign),
+      lookupSchedule(scheduleQueries(ac.callsign)),
+    ]);
+    const picked = pickSchedule(schedule.flights);
+    const { chosen, rejected } = decideRoute(ac, picked, published ? [published] : []);
     if (chosen?.origin && chosen?.destination) {
-      applyChosen(chosen);
+      applyChosen(chosen, ac);
       const pair = `${airportCode(chosen.origin)} → ${airportCode(chosen.destination)}`;
       const why = rejected.length ? ` Rejected ${rejected[0]}.` : "";
       $("find-note").textContent = `${ac.callsign}: ${pair}.${why}`;
@@ -719,14 +808,16 @@ async function reconcileRoute(ac) {
   if (state.origin && state.destination && routeAgrees(state.origin, state.destination, ac).ok) return;
   const epoch = routeEpoch;
   const typed = ac.callsign || state.callsign || "";
-  const booked = knownFlight(typed);
   const candidates = operatingCallsigns(icaoFirst(callsignCandidates(typed)));
-  if (booked) for (const cs of booked.callsigns) if (!candidates.includes(cs)) candidates.push(cs);
-  const published = await lookupPublishedRoute(publishedCandidates(typed, candidates));
+  const [published, schedule] = await Promise.all([
+    lookupPublishedRoute(publishedCandidates(typed, candidates)),
+    lookupSchedule(scheduleQueries(typed)),
+  ]);
   if (epoch !== routeEpoch) return;
-  const { chosen, rejected } = decideRoute(ac, booked, published.routes);
+  const picked = pickSchedule(schedule.flights);
+  const { chosen, rejected } = decideRoute(ac, picked, published.routes);
   if (!chosen?.origin || !chosen?.destination) return;
-  applyChosen(chosen);
+  applyChosen(chosen, ac);
   const pair = `${airportCode(chosen.origin)} → ${airportCode(chosen.destination)}`;
   state.liveNote = chosen.source === "track" ? `Guessed ${pair} from track` : `Tracking ${ac.callsign} · ${pair}`;
   if (rejected.length) state.liveNote += ` · rejected ${rejected[0]}`;
@@ -977,14 +1068,25 @@ async function init() {
   $("lookup-btn").addEventListener("click", onLookup);
   $("find-btn").addEventListener("click", findMyPlane);
   $("skip-btn").addEventListener("click", () => {
-    const booked = knownFlight($("flight-input").value);
-    if (booked) applyKnownRoute(booked);
     state.liveNote = state.origin && state.destination
       ? `GPS + ${airportCode(state.origin)} → ${airportCode(state.destination)}`
       : "GPS only";
     persist();
     showStage();
   });
+  for (const [id, which] of [["dep-input", "dep"], ["hud-dep", "dep"], ["eta-input", "arr"], ["hud-eta", "arr"]]) {
+    $(id).addEventListener("change", () => {
+      const iso = fromLocalInput($(id).value);
+      if (!state.schedule) {
+        if (!state.origin || !state.destination) return;
+        state.schedule = { origin: state.origin, destination: state.destination, dep: null, arr: null };
+      }
+      state.schedule[which] = iso;
+      routeEpoch += 1;
+      fillInputs();
+      persist();
+    });
+  }
   $("banner-yes").addEventListener("click", acceptBanner);
   $("banner-no").addEventListener("click", dismissBanner);
   $("more-btn").addEventListener("click", openSheet);

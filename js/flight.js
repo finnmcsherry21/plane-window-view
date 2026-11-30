@@ -102,37 +102,147 @@ export function searchAirports(list, query, limit = 6) {
 }
 
 /**
- * Alaska mainline flights are often flown by Horizon (QXE) or SkyWest (SKW).
- * ADS-B uses that operating callsign, not ASA.
+ * Marketing carrier to the ICAO callsigns that actually fly the number.
+ * The first entry is the mainline; the rest are regional operators.
+ */
+export const REGIONALS = {
+  AS: ["ASA", "QXE", "SKW"],
+  QX: ["QXE"],
+  OO: ["SKW"],
+  DL: ["DAL", "SKW", "EDV", "RPA", "ENY"],
+  "9E": ["EDV"],
+  UA: ["UAL", "SKW", "RPA", "ASH", "GJS"],
+  AA: ["AAL", "ENY", "PDT", "JIA", "SKW"],
+  YX: ["RPA"],
+  MQ: ["ENY"],
+  OH: ["JIA"],
+  YV: ["ASH"],
+  G7: ["GJS"],
+  C5: ["UCA"],
+  PT: ["PDT"],
+  ZW: ["AWI"],
+};
+
+const ICAO_TO_IATA = {};
+for (const [iata, icao] of Object.entries(AIRLINES)) {
+  if (!ICAO_TO_IATA[icao]) ICAO_TO_IATA[icao] = iata;
+}
+
+/**
+ * ADS-B broadcasts the operating callsign. A boarding-pass number such as
+ * "DL 5159" is tried as the mainline and as each known regional.
+ * An ICAO callsign the user typed is kept as itself.
  */
 export function operatingCallsigns(candidates) {
   const out = [];
   const push = (s) => { if (s && !out.includes(s)) out.push(s); };
   for (const c of candidates) push(c);
   for (const c of candidates) {
-    const num = c.match(/^(?:AS|ASA|QX|QXE|SKW)(\d{2,5})$/);
-    if (!num) continue;
-    for (const op of ["QXE", "SKW", "ASA"]) push(op + num[1]);
+    const iata = c.match(/^([A-Z0-9]{2})(\d{1,5})$/);
+    if (iata) {
+      const num = String(Number(iata[2]));
+      const ops = REGIONALS[iata[1]];
+      if (ops) for (const op of ops) push(op + num);
+      else if (AIRLINES[iata[1]]) push(AIRLINES[iata[1]] + num);
+      continue;
+    }
+    const icao = c.match(/^([A-Z]{3})(\d{1,5})$/);
+    if (!icao) continue;
+    const num = String(Number(icao[2]));
+    push(icao[1] + num);
+    for (const ops of Object.values(REGIONALS)) {
+      if (ops[0] === icao[1]) for (const op of ops) push(op + num);
+    }
   }
   return icaoFirst(out);
 }
 
-/**
- * adsbdb currently publishes AS 2321 as LAX–PDX. This flight, on 29 Nov 2026,
- * is Alaska SEA 16:20 PT to SBP 18:36 PT, operated as QXE2321.
- */
-export function knownFlight(input) {
+/** Flight numbers to ask a schedule source. Marketing IATA numbers, not ICAO. */
+export function scheduleQueries(input) {
   const raw = String(input || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const num = raw.match(/^(?:AS|ASA|QX|QXE|SKW)?(\d{3,5})$/);
-  if (!num || num[1] !== "2321") return null;
-  if (raw && !/^(?:AS|ASA|QX|QXE|SKW)/.test(raw) && raw !== "2321") return null;
+  const out = [];
+  const push = (s) => { if (s && !out.includes(s)) out.push(s); };
+  const iata = raw.match(/^([A-Z0-9]{2})(\d{1,5})$/);
+  if (iata) push(iata[1] + String(Number(iata[2])));
+  const icao = raw.match(/^([A-Z]{3})(\d{1,5})$/);
+  if (icao) {
+    const num = String(Number(icao[2]));
+    const own = ICAO_TO_IATA[icao[1]];
+    if (own) push(own + num);
+    for (const [marketing, ops] of Object.entries(REGIONALS)) {
+      if (ops.includes(icao[1])) push(marketing + num);
+    }
+  }
+  if (!out.length && raw) push(raw);
+  return out.slice(0, 5);
+}
+
+/** Prefer the airborne instance, otherwise the nearest flight that has not already landed. */
+export function pickSchedule(flights, now = Date.now()) {
+  const usable = (flights || []).filter((f) => f?.origin && f?.destination);
+  const live = usable.find((f) => f.live);
+  if (live) return live;
+  const upcoming = usable.filter((f) => {
+    const arr = Date.parse(f.eta || f.schedArr || "");
+    const dep = Date.parse(f.schedDep || f.dep || "");
+    if (Number.isFinite(arr) && arr < now - 30 * 60 * 1000) return false;
+    if (Number.isFinite(dep) && dep > now + 36 * 3600 * 1000) return false;
+    return Number.isFinite(dep) || Number.isFinite(arr);
+  });
+  const pool = upcoming.length ? upcoming : usable;
+  pool.sort((a, b) => {
+    const da = Date.parse(a.schedDep || a.dep || a.eta || "");
+    const db = Date.parse(b.schedDep || b.dep || b.eta || "");
+    const ad = Number.isFinite(da) ? Math.abs(da - now) : Infinity;
+    const bd = Number.isFinite(db) ? Math.abs(db - now) : Infinity;
+    return ad - bd;
+  });
+  return pool[0] || null;
+}
+
+function unixIso(sec) {
+  return typeof sec === "number" && sec > 1e9 ? new Date(sec * 1000).toISOString() : null;
+}
+
+/** One row from the FlightRadar24 public flight list. */
+export function parseFr24Item(item) {
+  const ap = item?.airport;
+  const origin = frAirport(ap?.origin);
+  const destination = frAirport(ap?.destination);
+  if (!origin || !destination) return null;
+  const tm = item.time || {};
+  const schedDep = unixIso(tm.scheduled?.departure);
+  const schedArr = unixIso(tm.scheduled?.arrival);
+  const dep = unixIso(tm.real?.departure) || unixIso(tm.estimated?.departure) || schedDep;
+  const eta = unixIso(tm.real?.arrival) || unixIso(tm.estimated?.arrival) || unixIso(tm.other?.eta) || schedArr;
+  const num = item.identification?.number?.default || "";
   return {
-    iata: "AS2321",
-    originCode: "SEA",
-    destinationCode: "SBP",
-    dep: "2026-11-30T00:20:00Z",
-    arr: "2026-11-30T02:36:00Z",
-    callsigns: ["QXE2321", "SKW2321", "ASA2321"],
+    iata: num,
+    callsign: item.identification?.callsign || num,
+    origin,
+    destination,
+    schedDep,
+    schedArr,
+    dep,
+    eta,
+    live: !!item.status?.live,
+    status: item.status?.text || "",
+    source: "flightradar24",
+  };
+}
+
+function frAirport(ap) {
+  if (!ap?.code?.iata && !ap?.code?.icao) return null;
+  const lat = ap.position?.latitude;
+  const lon = ap.position?.longitude;
+  return {
+    iata: ap.code?.iata || "",
+    icao: ap.code?.icao || "",
+    name: ap.name || "",
+    city: "",
+    country: "",
+    lat: Number.isFinite(lat) ? lat : null,
+    lon: Number.isFinite(lon) ? lon : null,
   };
 }
 
@@ -214,6 +324,20 @@ function inferScore(row, role, cruise) {
     score += row.dist * 0.015;
   } else score += row.dist * 0.2;
   return score;
+}
+
+/** Departure and landing from the distance already flown and the distance still ahead. */
+export function inferTimes(origin, destination, aircraft, now = Date.now()) {
+  const gs = aircraft?.speedMps;
+  if (!destination || !aircraft || !Number.isFinite(aircraft.lat) || !gs || gs < 40) return null;
+  const remain = haversineM(aircraft, destination);
+  const eta = new Date(now + (remain / gs) * 1000).toISOString();
+  let dep = null;
+  if (origin && Number.isFinite(origin.lat)) {
+    const flown = Math.max(0, haversineM(origin, aircraft));
+    dep = new Date(now - (flown / gs) * 1000).toISOString();
+  }
+  return { dep, eta, estimated: true };
 }
 
 /** Fraction 0–1 along a scheduled flight, plus a descent near arrival. */

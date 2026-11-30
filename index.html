@@ -41,6 +41,10 @@
             <input id="dest-input" name="destination" autocapitalize="characters" spellcheck="false" placeholder="City, SFO, or KSFO" aria-autocomplete="list" aria-controls="dest-list">
             <div id="dest-list" class="suggest" role="listbox" hidden></div>
           </div>
+          <div class="time-edit">
+            <label>Dep <input id="dep-input" type="datetime-local"></label>
+            <label>ETA <input id="eta-input" type="datetime-local"></label>
+          </div>
 
           <button id="open-btn" type="submit">Show the view</button>
           <button id="find-btn" type="button" class="ghost">Find my plane</button>
@@ -70,6 +74,10 @@
             <input id="hud-dest" aria-label="To" placeholder="To" autocapitalize="characters" spellcheck="false" autocomplete="off">
             <div id="hud-dest-list" class="suggest" role="listbox" hidden></div>
           </div>
+        </div>
+        <div class="time-edit">
+          <label>Dep <input id="hud-dep" type="datetime-local"></label>
+          <label>ETA <input id="hud-eta" type="datetime-local"></label>
         </div>
         <p id="hud-extra"></p>
       </header>

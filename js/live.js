@@ -1,6 +1,6 @@
 /** Keyless live feeds. Each call fails soft; the view keeps working without them. */
 
-import { parseAdsbdb, parseAircraft } from "./flight.js";
+import { parseAdsbdb, parseAircraft, parseFr24Item } from "./flight.js";
 import { proxied } from "./config.js";
 
 export function aircraftUrl(lat, lon, distNm = 40) {
@@ -66,6 +66,31 @@ export async function lookupPublishedRoute(candidates) {
     }
   }
   return { routes, notes };
+}
+
+const FR24_LIST = "https://api.flightradar24.com/common/v1/flight/list.json?fetchBy=flight&limit=15&page=1&query=";
+
+/**
+ * Today's flights for these marketing numbers. The list endpoint is keyless and
+ * sends Access-Control-Allow-Origin: *, so the page can read it directly.
+ */
+export async function lookupSchedule(queries) {
+  const flights = [];
+  const notes = [];
+  await Promise.all((queries || []).slice(0, 5).map(async (query) => {
+    try {
+      const result = await fetchWithTimeout(FR24_LIST + encodeURIComponent(query), 8000, "json");
+      const items = result?.data?.result?.response?.data || [];
+      if (!items.length) notes.push(`flightradar24 ${query}: no flights`);
+      for (const item of items) {
+        const parsed = parseFr24Item(item);
+        if (parsed) flights.push({ ...parsed, queried: query });
+      }
+    } catch (err) {
+      notes.push(`flightradar24 ${query}: ${err?.message || "failed"}`);
+    }
+  }));
+  return { flights, notes };
 }
 
 export const CALLSIGN_URLS = [

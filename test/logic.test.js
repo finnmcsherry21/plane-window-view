@@ -19,9 +19,12 @@ import {
   findAirport,
   icaoFirst,
   inferRoute,
-  knownFlight,
+  inferTimes,
   operatingCallsigns,
+  parseFr24Item,
+  pickSchedule,
   routeAgrees,
+  scheduleQueries,
   schedulePoint,
   matchOwnShip,
   parseAdsbdb,
@@ -88,30 +91,62 @@ test("Cascades labels respect the horizon and the forward cone", () => {
   assert.ok(!names.includes("Seattle"));
 });
 
-test("AS 2321 is the Horizon flight SEA to SBP, not the adsbdb city pair", () => {
-  for (const typed of ["AS 2321", "ASA2321", "QXE2321", "QX 2321", "QX2321", "SKW2321"]) {
-    const booked = knownFlight(typed);
-    assert.equal(booked?.originCode, "SEA", typed);
-    assert.equal(booked?.destinationCode, "SBP", typed);
-  }
-  assert.equal(knownFlight("QXE999"), null);
-  const booked = knownFlight("AS 2321");
-  assert.ok(booked.callsigns.includes("QXE2321"));
-  const calls = operatingCallsigns(icaoFirst(callsignCandidates("QX 2321")));
-  assert.ok(calls.includes("QXE2321"), calls.join(","));
-  assert.ok(calls.includes("ASA2321"));
-  const asCalls = operatingCallsigns(icaoFirst(callsignCandidates("AS 2321")));
-  assert.ok(asCalls.includes("QXE2321"));
-  assert.ok(asCalls.includes("ASA2321"));
+test("a marketing flight number also searches the regional operators", () => {
+  const as = operatingCallsigns(icaoFirst(callsignCandidates("AS 2321")));
+  for (const cs of ["ASA2321", "QXE2321", "SKW2321"]) assert.ok(as.includes(cs), as.join(","));
+  const dl = operatingCallsigns(icaoFirst(callsignCandidates("DL 5159")));
+  for (const cs of ["DAL5159", "EDV5159", "SKW5159"]) assert.ok(dl.includes(cs), dl.join(","));
+  const ua = operatingCallsigns(icaoFirst(callsignCandidates("UA 88")));
+  assert.ok(ua.includes("UAL88"));
+  assert.ok(ua.includes("SKW88"));
+  const aa = operatingCallsigns(icaoFirst(callsignCandidates("AA 1945")));
+  assert.ok(aa.includes("AAL1945"));
+  assert.ok(aa.includes("PDT1945"));
+  const typed = operatingCallsigns(icaoFirst(callsignCandidates("QXE2321")));
+  assert.ok(typed.includes("QXE2321"));
+  assert.deepEqual(scheduleQueries("AS 2321"), ["AS2321"]);
+  assert.ok(scheduleQueries("QXE2321").includes("AS2321"));
+  assert.ok(scheduleQueries("EDV5159").includes("DL5159"));
+  assert.deepEqual(scheduleQueries("DL 955"), ["DL955"]);
   const mid = schedulePoint(
     { lat: 47.45, lon: -122.31 },
     { lat: 35.24, lon: -120.64 },
-    booked.dep,
-    booked.arr,
+    "2026-11-30T00:20:00Z",
+    "2026-11-30T02:36:00Z",
     Date.parse("2026-11-30T01:10:00Z"),
   );
   assert.ok(mid.fraction > 0.3 && mid.fraction < 0.5, mid.fraction);
-  assert.ok(mid.lat < 47 && mid.lat > 40);
+});
+
+test("the schedule picker keeps the airborne flight, and times can be inferred", () => {
+  const landed = { origin: { iata: "JFK" }, destination: { iata: "LAX" }, live: false, schedDep: "2026-11-29T14:00:00Z", eta: "2026-11-29T19:47:00Z", dep: "2026-11-29T14:21:00Z" };
+  const upcoming = { origin: { iata: "JFK" }, destination: { iata: "LAX" }, live: false, schedDep: "2026-11-30T14:00:00Z", eta: "2026-11-30T20:18:00Z", dep: "2026-11-30T14:00:00Z" };
+  const live = { origin: { iata: "SEA" }, destination: { iata: "SBP" }, live: true, schedDep: "2026-11-30T00:09:00Z", dep: "2026-11-30T00:30:00Z", eta: "2026-11-30T02:36:00Z" };
+  const now = Date.parse("2026-11-30T01:30:00Z");
+  assert.equal(pickSchedule([upcoming, landed, live], now), live);
+  assert.equal(pickSchedule([landed, upcoming], now), upcoming);
+  const parsed = parseFr24Item({
+    identification: { number: { default: "AS2321" }, callsign: null },
+    status: { live: true, text: "Estimated 18:36" },
+    airport: {
+      origin: { name: "Seattle", code: { iata: "SEA", icao: "KSEA" }, position: { latitude: 47.45, longitude: -122.31 } },
+      destination: { name: "San Luis Obispo", code: { iata: "SBP", icao: "KSBP" }, position: { latitude: 35.24, longitude: -120.64 } },
+    },
+    time: { scheduled: { departure: 1764461340, arrival: 1764469980 }, real: { departure: 1764462600, arrival: null }, estimated: { arrival: 1764470160 }, other: { eta: 1764470160 } },
+  });
+  assert.equal(parsed.iata, "AS2321");
+  assert.equal(parsed.origin.iata, "SEA");
+  assert.equal(parsed.destination.iata, "SBP");
+  assert.equal(parsed.live, true);
+  assert.ok(parsed.dep && parsed.eta && parsed.schedDep);
+  const times = inferTimes(
+    { lat: 47.45, lon: -122.31 },
+    { lat: 35.24, lon: -120.64 },
+    { lat: 42.0, lon: -121.4, speedMps: 200 },
+    now,
+  );
+  assert.ok(Date.parse(times.dep) < now);
+  assert.ok(Date.parse(times.eta) > now);
 });
 
 test("a live track rejects a city pair the aircraft is not flying", () => {
